@@ -19,6 +19,7 @@
 - `t_dashheal.mjs`：儀表板資訊卡自動補抓——載入後 1 分鐘仍無資料只重跑缺的卡、資料回來就停、退避排程、精簡主機模式不補、診斷包含 dashHeal
 - `t_cancelfix.mjs`：一般單發送後馬上取消的修正——Pionex 基差（同時刻配對中位數、舊報價改用基差、缺報價留在 Pionex 空間）、軟門放行單記實際接受分數、確信度方向單不因建單讀數取消
 - `t_scalpprove.mjs`：快速單先證明再發送——樣本不足／整體負／最近 20 筆負 → 觀察單不發 Telegram，證明正期望才實發；面板 實發／觀察 標籤
+- `t_h1retest.mjs`：一般單 1H 突破回踩限價（h1retest：進場＝突破位、限價、有效期、固定 R 出場）、追價停損單停用、離現價 >3%／過期不用、Pionex 換算 h1Rt／h1Brk／h1Atr、掛單有效期
 - `soak.mjs <分鐘>`：長時間運行壓力測試（真實刷新迴圈 3 秒一輪），輸出 heap／DOM／監聽器／timer／快取／localStorage 成長
 
 執行：`node tests/t_smoke4.mjs`

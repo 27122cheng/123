@@ -14942,6 +14942,9 @@ function _coinForMain(coin) {
     for (const k of ['dayStruct', 'h4Struct']) if (coin[k]) c[k] = { ...coin[k], lastHigh: sc(coin[k].lastHigh), lastLow: sc(coin[k].lastLow) };
     for (const k of ['wickSupports', 'wickResistances']) if (Array.isArray(coin[k]))
       c[k] = coin[k].map(z => (z && typeof z === 'object') ? { ...z, level: sc(z.level) } : sc(z));
+    // 1H 突破／回踩的價位與 ATR 也要換算（2026-12-14 前漏了：Pionex 模式下 1H 突破的進場價是 OKX 價位）
+    for (const k of ['h1Brk', 'h1Rt']) if (coin[k] && typeof coin[k] === 'object') c[k] = { ...coin[k], lvl: sc(coin[k].lvl), atr: sc(coin[k].atr) };
+    if (c.h1Atr != null) c.h1Atr = sc(c.h1Atr);
     return c;
   } catch(_e) { return coin; }
 }
@@ -14971,6 +14974,11 @@ async function _maybeFetchPionex() {
 const MAIN_DAILY_R_CAP = 3;
 const MAIN_ROUND_CAP   = 3;     // 每輪掃描最多建單數（依機會品質排序先到先得）
 const MAIN_PULLBACK_ENTRIES = false;   // 回踩限價單（2026-10-06 回測負期望，停用；只做突破停損單）
+/* 2026-12-14（backtest/bt9.mjs，177 天 19 幣、誠實成交）：舊回測一律以觸發價成交（開盤已穿過也給觸發價），
+   修正後「突破追價停損單」−0.08R（2,803 筆，7 個月 6 個月負）；改「突破後在突破位掛限價等回踩」+0.08R
+   （2,324 筆，順 BTC 日線 +0.11R），逐月全部勝過追價。→ 停用追價停損單，1H 突破改走回踩限價（h1retest）。 */
+const MAIN_STOP_CHASE = false;
+const MAIN_H1_RETEST  = true;
 const SOFT_MULT_MIN    = 0.5;   // 軟門預算：倉位係數低於此不建（弱點疊加不是機會，只是便宜）
 let _dailyRCache = null, _dailyRCacheTs = 0;
 function dailyRGuard() {
@@ -15210,7 +15218,7 @@ const ROT_REGIME_LABEL = {
 /* ── 版本更新偵測 ────────────────────────────────────────────────
    長開分頁跑的是載入時的舊代碼，部署新版後不重新整理不會生效。
    每 30 分鐘抓一次 index.html 比對 app.js 版本參數，發現新版提示重新整理（每版只提示一次）。 */
-const APP_VERSION = '20260823p';  // 需與 index.html 的 app.js?v= 參數同步
+const APP_VERSION = '20260823q';  // 需與 index.html 的 app.js?v= 參數同步
 let _verNotified = '';
 /* 版本檢查升級為「自動更新」（2026-08）：偵測到新版先提示；頁面一轉入背景
    （切分頁/回主畫面）就自動重載套用——不打斷正在看盤的人，但保證下次
@@ -15508,8 +15516,9 @@ function entryChecklist(coin, isLong, setup) {
     const ext = vw != null && vw > 0.025;
     add('位置', !chase && !ext, `進場 ${gap == null ? '—' : (gap >= 0 ? '在現價' + (isLong ? '上方' : '下方') : '在現價' + (isLong ? '下方' : '上方')) + ' ' + (Math.abs(gap) * 100).toFixed(2) + '%'}${atrPct != null ? `（ATR ${(atrPct * 100).toFixed(2)}%）` : ''}${chase ? '，超過 1.5 ATR 屬追價' : ''}${vw != null ? `；偏離 VWAP ${(vw * 100).toFixed(2)}%${ext ? '（過度延伸，易回歸）' : '（未過度延伸）'}` : ''}；進場價釘在結構（${setup.entryTag || '—'}）`);
     // ④ 觸發：收盤確認（只有影線不算）、停損掛單只在價格穿過才成交
-    const stop = setup.entryMode === 'stop';
-    add('觸發', stop, stop ? `${setup.entryTag === 'h1break' ? '1H 收盤突破 20 根' + (isLong ? '高點' : '低點') + '（收盤站上才算，影線不算）' : '結構突破'}，15m 停損掛單，價格穿過才成交，不追` : '回踩限價單（回測後已停用，此筆屬例外）');
+    const stop = setup.entryMode === 'stop' || setup.entryTag === 'h1retest';
+    if (setup.entryTag === 'h1retest') add('觸發', true, `1H 收盤突破 ${H1_BRK_LOOKBACK} 根${isLong ? '高點' : '低點'}已確認（收盤站上才算），限價掛在被突破的位置等回踩，突破位轉${isLong ? '支撐' : '壓力'}才成交`);
+    else add('觸發', stop, stop ? `${setup.entryTag === 'h1break' ? '1H 收盤突破 20 根' + (isLong ? '高點' : '低點') + '（收盤站上才算，影線不算）' : '結構突破'}，15m 停損掛單，價格穿過才成交，不追` : '回踩限價單（回測後已停用，此筆屬例外）');
     // ⑤ 失效：止損在交易理由失效的位置；依距離決定部位
     const slPct = (setup.entry > 0 && setup.sl > 0) ? Math.abs(setup.entry - setup.sl) / setup.entry * 100 : null;
     add('失效', setup.ladderOk !== false && slPct != null, `止損 ${slPct != null ? slPct.toFixed(2) + '%' : '—'} 在${setup.slTag ? `結構外側（${setup.slTag}）` : '結構外側'}${setup.ladderOk === false ? '；結構階梯不完整' : '；下方／上方結構階梯完整'}；部位＝固定 R ÷ 止損距離`);
@@ -15699,9 +15708,12 @@ function buildTelegramText(coin, direction, setup, macroCache, siteUrl, opts) {
   // ── 價格區塊 ──
   const _hdrDefault = canScaleIn ? '💎 <b>加密掃描 Pro — 長線單信號</b>' : '🚨 <b>加密掃描 Pro — 短線單信號</b>';
   const _hdr = (opts && opts.headerOverride) ? opts.headerOverride : _hdrDefault;
+  const _vuTxt = (() => { const v = parseFloat(setup.entryValidUntil); return v > 0 ? new Date(v).toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit', hour12: false }) : ''; })();
   const _modeTag = setup.entryMode === 'stop'
     ? `（${setup.entryTag === 'h1break' ? '1H 突破' : '突破'}觸發・停損買進，價格穿過才成交｜${mainExitPlan().label}模式）`
-    : '（回踩限價）';
+    : setup.entryTag === 'h1retest'
+      ? `（1H 突破回踩・限價掛在突破位，回踩才成交${_vuTxt ? '，有效到 ' + _vuTxt : ''}｜${mainExitPlan().label}模式）`
+      : '（回踩限價）';
   const _srcLine = `💱 價位空間：${_priceSpaceText(setup.priceSrc || 'okx', coin.symbol)}\n`;
   // 回測機率模型預測勝率（7 因子邏輯迴歸，樣本外 AUC 0.60）；<56% 時倉位已自動縮小
   const _bpC = (() => { try { return btProbCalibrated(setup.btProb); } catch(_e) { return { applied: false }; } })();
@@ -15997,7 +16009,7 @@ function computeSqMonitorScore(trade, _sqCoin, _sqIsLong, _ctx) {
     }
 
     // ㉘ 動能過熱懲罰（與建單評分一致）；突破單不扣（見掃描評分的說明）
-    if (trade.entryMode !== 'stop') _sqRC += momentumHeatPenalty(_sqCoin, _sqIsLong);
+    if (trade.entryMode !== 'stop' && trade.entryTag !== 'h1retest') _sqRC += momentumHeatPenalty(_sqCoin, _sqIsLong);
 
     // ㉙ 嚴格趨勢確認（純加分，與建單一致）
     {
@@ -16541,7 +16553,7 @@ async function recordSignalsFromScan(data) {
     /* 回踩限價單停用（2026-10-06 回測）：2,441 筆成交勝率 42%、−0.06R；套上順 BTC 日線＋ADX≥20 閘門後
        1,150 筆仍 −0.02R、最大回撤 95R；唯一為正的「1H RSI 過熱」切片前半 +0.33R、後半 +0.03R，不穩。
        43% 的回踩訊號根本不回踩直接飛走。一般單只做突破（15m 停損單、1H 突破）。 */
-    if (!MAIN_PULLBACK_ENTRIES && setup.entryMode !== 'stop' && _no('回踩限價單已停用（回測：閘門後期望 −0.02R）')) continue;
+    if (!MAIN_PULLBACK_ENTRIES && setup.entryMode !== 'stop' && setup.entryTag !== 'h1retest' && _no('回踩限價單已停用（回測：閘門後期望 −0.02R）')) continue;   // 1H 突破回踩例外（bt9 誠實成交 +0.08R）
     // 高勝率模式分層（2026-10-10）：只做預測勝率 ≥65% 或 1H RSI 順向過熱的突破單
     { const _tier = mainTierPass(coin, isLong, setup.btProb); if (!_tier.ok && _no(_tier.why)) continue; }
     // 回測機率模型（2026-10-04）：樣本外最低四分之一（p<0.5）期望 −0.09R → 倉位 ×0.6；0.5～0.56 ×0.8
@@ -16614,7 +16626,7 @@ async function recordSignalsFromScan(data) {
     // 用它自己的分批加權 R/R（0.5×1 + 0.5×2.5 = 1.75）過門檻，而不是只看止盈一。
     const _scanRR = (() => {
       const r1 = parseFloat(setup.rr1) || 0;
-      if (setup.entryMode !== 'stop' || !isFinite(parseFloat(setup.tp1FracPlan))) return r1;
+      if ((setup.entryMode !== 'stop' && setup.entryTag !== 'h1retest') || !isFinite(parseFloat(setup.tp1FracPlan))) return r1;
       const f = parseFloat(setup.tp1FracPlan), r2 = parseFloat(setup.rr2) || r1;
       return +(f * r1 + (1 - f) * r2).toFixed(2);
     })();
@@ -16908,7 +16920,7 @@ async function recordSignalsFromScan(data) {
 
     // ㉘ 動能過熱懲罰（與建單/監控一致）。突破單不扣：回測（閘門後）1H RSI 順向過熱的突破單
     //    15m +0.46R vs 未過熱 +0.20R、1H +0.45R vs +0.07R——突破靠的就是動能，過熱是訊號不是風險。
-    if (setup.entryMode !== 'stop') {
+    if (setup.entryMode !== 'stop' && setup.entryTag !== 'h1retest') {
       const _ssHeat = momentumHeatPenalty(coin, isLong);
       if (_ssHeat < 0) { _scanSqScore += _ssHeat; _scanSqFactors.push(`⚠️ ㉘動能過熱 ${_ssHeat}`); }
     }
@@ -17385,6 +17397,7 @@ async function recordSignalsFromScan(data) {
       // 進場邏輯別（哪一條分支決定了這筆單的進場／止損／止盈）
       entryTag: setup.entryTag || null, slTag: setup.slTag || null,
       entryMode: setup.entryMode || 'limit',        // stop＝突破觸發（停損買進），limit＝回踩限價
+      entryValidUntil: setup.entryValidUntil || null,   // 1H 突破回踩：掛單有效到突破棒收盤後 12 小時
       planMode: (() => { try { return mainMode(); } catch(_e) { return null; } })(), trailModeAt: (() => { try { return trailMode(); } catch(_e) { return null; } })(),   // 實驗整合層：建單當下的模式與追蹤方式
       priceSrc: setup.priceSrc || 'okx',            // 這筆單的價位空間：pionex／okx（監控用同一來源的現價）
       evStats: signalEvidence(setup.entryTag) || null,   // 建單當下的同型態歷史證據（樣本不足為 null）
@@ -18097,7 +18110,10 @@ function updateOpenTrades(data) {
       const coin = data.find(d => d.symbol === trade.symbol);
       // 震盪單：影線區域失效快（2小時）；定向短線單：4小時等待回踩；長線單（canScaleIn=true）：24小時有效
       const isLongTermTrade = trade.canScaleIn === true;
-      const expiryMs = isLongTermTrade ? SIGNAL_COOLDOWN * 12 : SIGNAL_COOLDOWN * 2;
+      // 1H 突破回踩：有效期是「突破棒收盤後 12 小時」（回測的等待窗），不是固定 4 小時
+      const _vu = parseFloat(trade.entryValidUntil);
+      const expiryMs = _vu > (trade.timestamp || 0) ? Math.max(SIGNAL_COOLDOWN, _vu - (trade.timestamp || 0))
+        : isLongTermTrade ? SIGNAL_COOLDOWN * 12 : SIGNAL_COOLDOWN * 2;
       /* 2026-09-03（使用者接 Telegram 機器人實單）：掛單「逾時」與「掃描資料缺席」
          原本都是靜默 expired——網站不追蹤了，但機器人那邊的限價單還掛著，
          這是最危險的一種不一致。改為：逾時 → 作廢並發取消通知（走同一套重試）；
@@ -26314,7 +26330,7 @@ async function checkAndSendAlerts(data) {
       const _alertLsgPass = !lossStreakGuard().blocked;
       // 建單前終審：與 SQ 監控共用 computeSqMonitorScore（根本解法，杜絕建了又取消）
       let _alertAuditPass = true;
-      const _alertPullbackOff = (!MAIN_PULLBACK_ENTRIES && notifSetup.entryMode !== 'stop')   // 回踩限價單停用（與掃描同標準）
+      const _alertPullbackOff = (!MAIN_PULLBACK_ENTRIES && notifSetup.entryMode !== 'stop' && notifSetup.entryTag !== 'h1retest')   // 回踩限價單停用（與掃描同標準；1H 突破回踩例外）
         || !mainTierPass(coin, isLong, notifSetup.btProb).ok;                                     // 高勝率模式分層（與掃描同標準）
       if (_alertPullbackOff) _alertAuditPass = false;
       if (!_alreadyIn && !_alertDirGuard && _alertLsgPass && !_alertPullbackOff) {
@@ -26345,7 +26361,7 @@ async function checkAndSendAlerts(data) {
           symbol: coin.symbol, direction: dir,
           timestamp: Date.now(),
           entryPrice: _mainPx(coin.symbol, parseFloat(coin.price) || 0),
-          priceSrc: notifSetup.priceSrc || 'okx', entryMode: notifSetup.entryMode || 'limit',
+          priceSrc: notifSetup.priceSrc || 'okx', entryMode: notifSetup.entryMode || 'limit', entryValidUntil: notifSetup.entryValidUntil || null,
           tp1FracPlan: isFinite(parseFloat(notifSetup.tp1FracPlan)) ? parseFloat(notifSetup.tp1FracPlan) : null,
           btProb: isFinite(parseFloat(notifSetup.btProb)) ? parseFloat(notifSetup.btProb) : null,
           trailGiveRPlan: isFinite(parseFloat(notifSetup.trailGiveRPlan)) ? parseFloat(notifSetup.trailGiveRPlan) : null,
@@ -26676,6 +26692,7 @@ function perfDiagnose() {
     const lim = row('回踩限價單', t => t.entryMode !== 'stop');
     const stp = row('突破停損單', t => t.entryMode === 'stop');
     const h1 = row('　其中 1H 突破', t => t.entryTag === 'h1break');
+    row('1H 突破回踩（12/14 起，限價）', t => t.entryTag === 'h1retest');
     const pHi = row('預測勝率 ≥65%', t => parseFloat(t.btProb) >= 0.65);
     const pLo = row('預測勝率 <65%', t => isFinite(parseFloat(t.btProb)) && parseFloat(t.btProb) < 0.65);
     const bAl = row('順 BTC 日線', t => t.btcD1 && ((t.direction === 'long') === (t.btcD1 === 'bull')) && t.btcD1 !== 'neutral');
@@ -27095,7 +27112,7 @@ function computeSimpleSetup(coin, isLong) {
        進場改掛在「現價上方最近的結構位」（多）／下方（空）上緣＋0.05×ATR，
        只在 0.15～1.2×ATR 內找；沒有結構位就用現價 ±0.3×ATR。價格真的突破才成交，
        不成交就是沒突破，不是錯過。成交語意由 isLimitFilled 依 entryPrice 判定（突破：高點觸及）。 */
-    {
+    if (MAIN_STOP_CHASE) {
       const _emaGap = (isLong ? price - ema20 : ema20 - price) / (atr || 1);
       const _momentum = adx >= 25 && _15mAligned && _h1Aligned && _emaGap >= 0.3;
       if (_momentum) {
@@ -27117,7 +27134,7 @@ function computeSimpleSetup(coin, isLong) {
        基礎分 5：同時有 15m 停損候選時，優先用更大的 1H 結構。價格已越過觸發位（crossed）
        代表停損單早已成交，不再追。 */
     {
-      const _hb = coin.h1Brk;
+      const _hb = MAIN_STOP_CHASE ? coin.h1Brk : null;
       if (_hb && !_hb.crossed && _hb.lvl > 0 && _hb.atr > 0 && _h4Aligned
           && (isLong ? _hb.dir === 'bull' : _hb.dir === 'bear')) {
         const _hTrig = isLong ? _hb.lvl + 0.05 * _hb.atr : _hb.lvl - 0.05 * _hb.atr;
@@ -27125,6 +27142,20 @@ function computeSimpleSetup(coin, isLong) {
         const _inner = isLong ? price < _hTrig : price > _hTrig;   // 仍在觸發位內側才是「等突破」
         if (_inner && _hDist <= 0.03)
           _cands.push({ v: +_hTrig.toFixed(8), tag: 'h1break', score: 5, ev: [`1H 收盤突破 ${H1_BRK_LOOKBACK} 根${isLong ? '高點' : '低點'} $${(+_hb.lvl).toPrecision(5).replace(/\.?0+$/, '')}（4H 同向）`], stop: true, h1: true });
+      }
+    }
+    /* ── 1H 突破回踩（2026-12-14，取代追價停損單）──────────────────
+       1H 收盤突破前 12 根高/低點、4H 同向 → 在被突破的高/低點掛限價等回踩（突破位轉支撐/壓力）。
+       止損 max(1×1H ATR, 1%)、出場同突破單固定 R 計畫；掛單有效到突破棒收盤後 12 小時。
+       回測（bt9）：限價離現價 ≤3%、177 天 2,324 筆 +0.08R，順 BTC 日線 1,590 筆 +0.11R。 */
+    if (MAIN_H1_RETEST) {
+      const _rt = coin.h1Rt;
+      if (_rt && _rt.lvl > 0 && _rt.atr > 0 && _h4Aligned && (isLong ? _rt.dir === 'bull' : _rt.dir === 'bear')
+          && (!(_rt.expiresAt > 0) || Date.now() < _rt.expiresAt)) {
+        const _rDist = (isLong ? price - _rt.lvl : _rt.lvl - price) / price;   // 仍在突破位外側（未回踩）才掛
+        if (_rDist > 0 && _rDist <= 0.03)
+          _cands.push({ v: +(+_rt.lvl).toPrecision(9), tag: 'h1retest', score: 6, retest: true, h1: true, expiresAt: _rt.expiresAt || null,
+            ev: [`1H 收盤突破 ${H1_BRK_LOOKBACK} 根${isLong ? '高點' : '低點'}後回踩突破位 $${(+_rt.lvl).toPrecision(5).replace(/\.?0+$/, '')}（4H 同向，限價等回踩）`] });
       }
     }
     /* ── ICT 進階候選（2026-09-02）────────────────────────────────
@@ -27167,7 +27198,7 @@ function computeSimpleSetup(coin, isLong) {
     /* 2026-11-10 一般單長期無交易的直接原因之一：回踩限價候選（OB／EMA20／布林中軌…）佐證分常高於 1H 突破候選（基礎分 5），
        擇優時贏了，整筆 setup 變成限價回踩，再被「回踩限價單已停用」擋掉——主機漏斗裡 100 個候選有 50 個是這樣死的，
        其中不少同時帶著合格的突破候選。停用回踩時，有停損候選就只在停損候選之間擇優。 */
-    if (!MAIN_PULLBACK_ENTRIES) { const _stops = _pool.filter(c => c.stop); if (_stops.length) _pool = _stops; }
+    if (!MAIN_PULLBACK_ENTRIES) { const _stops = _pool.filter(c => c.stop || c.retest); if (_stops.length) _pool = _stops; }
     _pool.sort((a, b) => b.score - a.score || Math.abs(a.v - price) - Math.abs(b.v - price));
     const _best = _pool[0];
     if (_best) { entry = _best.v; _entryTag = _best.tag; _entryEvidence = _best.ev; _entryScore = _best.score; }
@@ -27180,6 +27211,8 @@ function computeSimpleSetup(coin, isLong) {
     }
     var _entryIsStop = !!(_best && _best.stop);   // 停損買進：進場在現價外側，成交＝突破
     var _entryIsH1   = !!(_best && _best.h1);     // 1H 突破：止損改用 1H ATR 口徑
+    var _entryIsRetest = !!(_best && _best.retest);   // 1H 突破回踩：限價單，但止損／出場用突破幾何
+    var _entryValidUntil = _best && _best.expiresAt ? _best.expiresAt : null;
   }
 
   /* ── 掛單深度封頂（2026-08-23 勝率調查）────────────────────────
@@ -27199,7 +27232,8 @@ function computeSimpleSetup(coin, isLong) {
         _pullCapAtr = Math.max(0.15, Math.min(0.8, _fpCap.suggest));
     } catch(_e) {}
     const _pullDepth = (isLong ? price - entry : entry - price) / (atr || 1);
-    if (_pullDepth > _pullCapAtr) {
+    // 1H 突破回踩不封頂：限價就是突破位本身，往現價拉近就不是「回踩突破位」了（回測已含逆選擇）
+    if (_pullDepth > _pullCapAtr && !(typeof _entryIsRetest !== 'undefined' && _entryIsRetest)) {
       entry = isLong ? price - atr * _pullCapAtr : price + atr * _pullCapAtr;
       _entryEvidence.push(`掛單深度封頂 ${_pullCapAtr}×ATR（掛太深只吃得到先走弱的單）`);
     }
@@ -27332,7 +27366,7 @@ function computeSimpleSetup(coin, isLong) {
      突破單的止損釘在觸發位下方（被突破的壓力轉為支撐，失守即論點被否定），
      不是回踩單的深層結構——否則進場往上移、止損留在深處，R:R 直接塌掉。
      0.9×ATR：比回踩單 1.3～1.5×ATR 緊，比雜訊 0.5×ATR 寬。結構止損若更近則沿用。 */
-  if (typeof _entryIsStop !== 'undefined' && _entryIsStop) {
+  if ((typeof _entryIsStop !== 'undefined' && _entryIsStop) || (typeof _entryIsRetest !== 'undefined' && _entryIsRetest)) {
     // 與掃描的止損波動地板同一口徑（0.8% 與 0.9×掃描 ATR 較大者，乘秒損學習倍數），再留 5% 餘裕
     let _floorAbs = Math.max(price * 0.008, 0.9 * (parseFloat(coin.atr) || 0));
     try { if (typeof mainSlFloorMult === 'function') _floorAbs *= mainSlFloorMult(); } catch(_e) {}
@@ -27340,7 +27374,7 @@ function computeSimpleSetup(coin, isLong) {
     let _brkDesc = '突破止損 0.9×ATR（觸發位下方，壓力轉支撐失守即出）';
     if (typeof _entryIsH1 !== 'undefined' && _entryIsH1) {
       // 1H 突破：止損 max(1×1H ATR, 1%)——回測中 0.8～1.5×ATR 結果幾乎相同，1× 回撤最小
-      const _h1A = parseFloat(coin.h1Brk?.atr) || parseFloat(coin.h1Atr) || 0;
+      const _h1A = parseFloat((typeof _entryIsRetest !== 'undefined' && _entryIsRetest ? coin.h1Rt : coin.h1Brk)?.atr) || parseFloat(coin.h1Atr) || 0;
       _brkDist = Math.max(_brkDist, _h1A * 1.0, price * 0.01);
       _brkDesc = '1H 突破止損 1×1H ATR（下限 1%，突破位失守即出）';
     }
@@ -27348,7 +27382,7 @@ function computeSimpleSetup(coin, isLong) {
     // 突破單一律用突破幾何（1H 突破連更遠的結構止損也不用：止損該釘在被突破的位置外側）
     const _useBrk = (typeof _entryIsH1 !== 'undefined' && _entryIsH1) ? true : (isLong ? (sl < _brkSl) : (sl > _brkSl));
     if (_useBrk) {
-      sl = _brkSl; _slTag = (typeof _entryIsH1 !== 'undefined' && _entryIsH1) ? 'h1break' : 'breakout';
+      sl = _brkSl; _slTag = (typeof _entryIsRetest !== 'undefined' && _entryIsRetest) ? 'h1retest' : (typeof _entryIsH1 !== 'undefined' && _entryIsH1) ? 'h1break' : 'breakout';
       _slStructure = _brkDesc;
     }
   }
@@ -27489,7 +27523,7 @@ function computeSimpleSetup(coin, isLong) {
      回測一次，先落袋一半讓這段變成贏單，尾倉再追 2.5R。固定 R 倍數，不再讓
      近端結構把止盈一推遠。 */
   let _stopPlan = null;
-  if (typeof _entryIsStop !== 'undefined' && _entryIsStop && risk > 0) {
+  if (((typeof _entryIsStop !== 'undefined' && _entryIsStop) || (typeof _entryIsRetest !== 'undefined' && _entryIsRetest)) && risk > 0) {
     /* 2026-10-06／10-10 追加回測：TP1 後追蹤回吐 0.5R（原 0.8R）＋尾倉 4R；止盈一距離與減倉比例依交易模式
        （高勝率 0.5R 出 60%／平衡 1R 出 50%），見 MAIN_EXIT_PLANS 的數據。 */
     const _mp = mainExitPlan();
@@ -27942,6 +27976,7 @@ function computeSimpleSetup(coin, isLong) {
     entryTag: _entryTag, slTag: _slTag, tp1Tag: _tp1Tag, tp2Tag: _tp2Tag,
     priceSrc: coin._pxSrc || 'okx',
     entryMode: (typeof _entryIsStop !== 'undefined' && _entryIsStop) ? 'stop' : 'limit',   // stop＝突破觸發才成交（停損買進），limit＝回踩限價
+    entryValidUntil: (typeof _entryValidUntil !== 'undefined' && _entryValidUntil) ? _entryValidUntil : null,   // 1H 突破回踩：掛單有效期限（突破棒收盤後 12 小時）
     tp1FracPlan:  _stopPlan ? _stopPlan.tp1Frac  : null,   // 突破單：止盈一減倉 50%（回踩單 null＝沿用出場實驗室參數）
     tp1LockRPlan: _stopPlan ? _stopPlan.tp1LockR : null,   // 突破單：止盈一後鎖 +0.3R
     trailGiveRPlan: _stopPlan ? _stopPlan.trailGiveR : null,   // 突破單：止盈一後移動停利回吐 0.5R

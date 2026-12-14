@@ -11,6 +11,8 @@ const MK = `(s, score) => ({
   signal15m: 'bull', h1Signal: 'bull', h4Signal: 'bull', dailySignal: 'bull', weeklySignal: 'bull', h4SwingHigh: 108, h4SwingLow: 96.2, h4Rsi: 58, h1Rsi: 57,
   dayStruct: { dir: 'up', hh: true, hl: true, lastHigh: 110, lastLow: 94, r2: 0.7, pivots: 6 }, h4Struct: { dir: 'up', hh: true, hl: true, lastHigh: 108, lastLow: 96, r2: 0.6, pivots: 5 },
   struct15: { dir: 'up', pivots: 5 }, nakedK: { tags: ['多頭吞噬'], bullEngulf: true }, wickSupports: [97.5, 96.8], wickResistances: [105.2, 107.5],
+  // 2026-12-14：追價停損單停用，一般單 1H 突破改回踩限價 → 夾具帶 h1Rt（突破位 98.6、未回踩、12 小時內有效）
+  h1Rt: { dir: 'bull', lvl: 98.6, atr: 0.9, expiresAt: Date.now() + 8 * 3600e3 }, h1Atr: 0.9,
   derivData: { fundingRate: -0.0003, takerBuySell: 1.12, topLongRatio: 0.58, openInterest: 5e7 } })`;
 const gate = await p.evaluate(async (mk) => {
   const mkCoin = (0, eval)('(' + mk + ')');
@@ -49,7 +51,7 @@ const pb = await p.evaluate(async (mk) => {
   getUpcomingEconEvents = () => []; getTodayEconEvents = () => []; _evBlkCache = null; _evBlkCacheTs = 0; condBlockCheck = () => null;
   _macroCache = { fg: { value: '58' }, btcDominance: 50, marketCapChange: 1.5 }; _macroCacheAt = now;
   localStorage.setItem(TRADE_LOG_KEY, '[]'); localStorage.removeItem('csp_scan_funnel'); _tlogRaw = null; _tlogArr = null;
-  const btc = mkCoin('BTC/USDT', 62); _btcD1Dir = 'bull'; const al = mkCoin('PK/USDT', 74); al.change24h = 4.5; al.adx = 22; al.signal15m = 'neutral'; al.h4Adx = 30;
+  const btc = mkCoin('BTC/USDT', 62); _btcD1Dir = 'bull'; const al = mkCoin('PK/USDT', 74); al.change24h = 4.5; al.adx = 22; al.signal15m = 'neutral'; al.h4Adx = 30; delete al.h1Rt;   // 沒有 1H 突破回踩 → 一般回踩限價
   state.data = [btc, al]; for (const c of state.data) _scanFetchCache[c.symbol] = { ts: now, deriv: c.derivData, whale: null };
   updateMarketContext(state.data); _rsRank = { 'PK/USDT': 70 }; _regimeCache = { at: Date.now(), key: 'bull_hv', dir: 'bull', vol: 'hv', label: '趨勢多/高波動' };
   delete _tradeSetupCache['PK/USDT']; const mode = computeSimpleSetup(_coinForMain(al), true).entryMode;
@@ -66,15 +68,15 @@ const geo = await p.evaluate((mk) => {
   const c = mkCoin('GE/USDT', 74); c.adx = 32; c.price = '100'; c.ema20 = '99.2'; delete _tradeSetupCache[c.symbol];
   const s = computeSimpleSetup(c, true);
   const r = Math.abs(s.entry - s.sl);
-  const c2 = mkCoin('GL/USDT', 74); c2.adx = 14; c2.price = '100'; c2.ema20 = '99.2'; c2.signal15m = 'neutral'; delete _tradeSetupCache[c2.symbol];
+  const c2 = mkCoin('GL/USDT', 74); c2.adx = 14; c2.price = '100'; c2.ema20 = '99.2'; c2.signal15m = 'neutral'; delete c2.h1Rt; delete _tradeSetupCache[c2.symbol];
   const s2 = computeSimpleSetup(c2, true);
   const plan = mainExitPlan();
-  return { plan, modeName: mainMode(), mode: s.entryMode, tp1R: +((s.tp1 - s.entry) / r).toFixed(2), tp2R: +((s.tp2 - s.entry) / r).toFixed(2), frac: s.tp1FracPlan, lock: s.tp1LockRPlan, trail: s.trailGiveRPlan, rrBlocked: s.rrBlocked, reason: s.tp1Reason, mode2: s2.entryMode, frac2: s2.tp1FracPlan };
+  return { plan, modeName: mainMode(), mode: s.entryMode, tag: s.entryTag, tp1R: +((s.tp1 - s.entry) / r).toFixed(2), tp2R: +((s.tp2 - s.entry) / r).toFixed(2), frac: s.tp1FracPlan, lock: s.tp1LockRPlan, trail: s.trailGiveRPlan, rrBlocked: s.rrBlocked, reason: s.tp1Reason, mode2: s2.entryMode, tag2: s2.entryTag, frac2: s2.tp1FracPlan };
 }, MK);
-if (geo.mode !== 'stop') throw new Error('夾具應走突破單：' + JSON.stringify(geo));
+if (geo.tag !== 'h1retest' || geo.mode !== 'limit') throw new Error('夾具應走 1H 突破回踩（2026-12-14 起取代追價停損單）：' + JSON.stringify(geo));
 if (geo.modeName !== 'high' || geo.tp1R !== geo.plan.tp1R || geo.tp2R !== geo.plan.tp2R || geo.frac !== geo.plan.tp1Frac || geo.lock !== geo.plan.tp1LockR || geo.trail !== geo.plan.trailGiveR || geo.rrBlocked || !geo.reason.includes(`減倉 ${Math.round(geo.plan.tp1Frac * 100)}%`)) throw new Error('突破單出場幾何錯誤：' + JSON.stringify(geo));
 if (geo.tp1R !== 1 || geo.frac !== 0.5 || geo.lock !== 0.3) throw new Error('所有模式止盈一應在 1R 出 50% 鎖 0.3R：' + JSON.stringify(geo));
-if (geo.mode2 === 'stop' || geo.frac2 != null) throw new Error('回踩單不應帶突破出場計畫：' + JSON.stringify(geo));
+if (geo.mode2 === 'stop' || geo.frac2 != null || geo.tag2 === 'h1retest') throw new Error('回踩單不應帶突破出場計畫：' + JSON.stringify(geo));
 console.log(`✓ 突破單（${geo.modeName} 模式）：止盈一 ${geo.tp1R}R、止盈二 ${geo.tp2R}R、減倉 ${geo.frac * 100}%、鎖 +${geo.lock}R、追蹤回吐 ${geo.trail}R，R/R 門檻不擋；回踩單（${geo.mode2}）不帶計畫`);
 
 // ══ ③ 監控：帶計畫的持倉觸及止盈一 → 止損鎖 +0.3R、tp1Frac=0.5；不帶計畫 → 出場實驗室預設 ══
@@ -129,20 +131,21 @@ const sc = await p.evaluate(() => ({ a: SCALP_CFG.enableBreakout, b: SCALP_CFG.e
 if (sc.a || sc.b || sc.fee !== 0.08 || sc.slMin !== 0.7 || !sc.c || !sc.rev) throw new Error('快速單設定未更新：' + JSON.stringify(sc));
 console.log(`✓ 快速單：突破／動能模式停用，費用門 ${sc.fee * 100}% R（止損 ≥1.25%），學習止損下限 ${sc.slMin}×ATR；回踩確認／回歸家族保留`);
 
-// ══ ⑤ 1H 突破候選：4H 同向＋未越過觸發位 → 停損單掛在 1H 高點外，止損 ≥ max(1×1H ATR, 1%)；越過／反向不採 ══
+// ══ ⑤ 1H 突破（2026-12-14 改）：追價停損單停用；有 h1Rt → 在突破位掛限價（h1retest），止損 ≥ max(1×1H ATR, 1%)；反向／已跌回突破位下不採 ══
 const { tp1R: mainExitPlanTp1, tp1Frac: mainExitPlanFrac } = await p.evaluate(() => mainExitPlan());
 const h1 = await p.evaluate((mk) => {
   const mkCoin = (0, eval)('(' + mk + ')');
-  const base = () => { const c = mkCoin('HB/USDT', 74); c.price = '100.5'; c.ema20 = '99.5'; c.adx = 22; c.h1Brk = { dir: 'bull', lvl: 101.5, atr: 1.2, age: 0 }; c.h1Atr = 1.2; return c; };
-  const run = (mut) => { const c = base(); mut && mut(c); delete _tradeSetupCache[c.symbol]; const s = computeSimpleSetup(c, true); return { tag: s.entryTag, mode: s.entryMode, entry: +(+s.entry).toFixed(4), risk: +Math.abs(s.entry - s.sl).toFixed(4), slTag: s.slTag, tp1R: +((s.tp1 - s.entry) / Math.abs(s.entry - s.sl)).toFixed(2), frac: s.tp1FracPlan }; };
-  // 2026-11-10：回踩候選（EMA20 貼合、影線支撐叢佐證強）分數高於 1H 突破時，停用回踩的情況下仍須選停損候選
-  const strongPullback = run(c => { c.ema20 = '100.2'; c.wickSupports = [{ level: 100.15, wicks: 4 }, { level: 100.25, wicks: 4 }, { level: 100.05, wicks: 3 }]; });
-  return { ok: run(), crossed: run(c => { c.h1Brk.crossed = true; }), above: run(c => { c.price = '102'; }), h4Rev: run(c => { c.h4Signal = 'bear'; }), strongPullback };
+  const base = () => { const c = mkCoin('HB/USDT', 74); c.price = '100.5'; c.ema20 = '99.5'; c.adx = 22; delete c.h1Rt; c.h1Brk = { dir: 'bull', lvl: 101.5, atr: 1.2, age: 0 }; c.h1Atr = 1.2; return c; };
+  const rt = c => { c.h1Rt = { dir: 'bull', lvl: 99.8, atr: 1.2, age: 2, expiresAt: Date.now() + 6 * 3600e3 }; };
+  const run = (mut) => { const c = base(); mut && mut(c); delete _tradeSetupCache[c.symbol]; const s = computeSimpleSetup(c, true); const r = Math.abs(s.entry - s.sl); return { tag: s.entryTag, mode: s.entryMode, entry: +(+s.entry).toFixed(4), risk: +r.toFixed(4), slTag: s.slTag, tp1R: +((s.tp1 - s.entry) / r).toFixed(2), frac: s.tp1FracPlan }; };
+  const strongPullback = run(c => { rt(c); c.ema20 = '100.2'; c.wickSupports = [{ level: 100.15, wicks: 4 }, { level: 100.25, wicks: 4 }, { level: 100.05, wicks: 3 }]; });
+  return { chase: MAIN_STOP_CHASE, stopOnly: run(), ok: run(rt), below: run(c => { rt(c); c.price = '99.6'; }), h4Rev: run(c => { rt(c); c.h4Signal = 'bear'; }), strongPullback };
 }, MK);
-if (h1.strongPullback.tag !== 'h1break' || h1.strongPullback.mode !== 'stop') throw new Error('回踩候選佐證更強時仍應選 1H 突破停損候選：' + JSON.stringify(h1.strongPullback));
-if (h1.ok.tag !== 'h1break' || h1.ok.mode !== 'stop' || Math.abs(h1.ok.entry - 101.56) > 0.01 || h1.ok.risk < 1.2 || h1.ok.risk < 1.0156 || h1.ok.slTag !== 'h1break' || h1.ok.tp1R !== mainExitPlanTp1 || h1.ok.frac !== mainExitPlanFrac) throw new Error('1H 突破候選錯誤：' + JSON.stringify(h1.ok));
-if (h1.crossed.tag === 'h1break' || h1.above.tag === 'h1break' || h1.h4Rev.tag === 'h1break') throw new Error('已越過／價格在外側／4H 反向不應採 1H 突破：' + JSON.stringify(h1));
-console.log(`✓ 1H 突破：進場 ${h1.ok.entry}（1H 高點 101.5＋0.05×ATR）、止損距離 ${h1.ok.risk}（≥1×1H ATR 1.2、≥1%）、止盈一 ${h1.ok.tp1R}R、減倉 ${h1.ok.frac * 100}%；越過觸發位→${h1.crossed.tag}、價格已在外側→${h1.above.tag}、4H 反向→${h1.h4Rev.tag}`);
+if (h1.chase !== false || h1.stopOnly.tag === 'h1break' || h1.stopOnly.mode === 'stop') throw new Error('追價停損單應停用：' + JSON.stringify(h1));
+if (h1.strongPullback.tag !== 'h1retest') throw new Error('回踩候選佐證更強時仍應選 1H 突破回踩：' + JSON.stringify(h1.strongPullback));
+if (h1.ok.tag !== 'h1retest' || h1.ok.mode !== 'limit' || Math.abs(h1.ok.entry - 99.8) > 1e-6 || h1.ok.risk < 1.2 || h1.ok.slTag !== 'h1retest' || h1.ok.tp1R !== mainExitPlanTp1 || h1.ok.frac !== mainExitPlanFrac) throw new Error('1H 突破回踩候選錯誤：' + JSON.stringify(h1.ok));
+if (h1.below.tag === 'h1retest' || h1.h4Rev.tag === 'h1retest') throw new Error('價格已跌回突破位下／4H 反向不應採 1H 突破回踩：' + JSON.stringify(h1));
+console.log(`✓ 1H 突破回踩：追價停損單停用；限價 ${h1.ok.entry}（突破位）、止損距離 ${h1.ok.risk}（≥1×1H ATR 1.2、≥1%）、止盈一 ${h1.ok.tp1R}R、減倉 ${h1.ok.frac * 100}%；跌回突破位下→${h1.below.tag}、4H 反向→${h1.h4Rev.tag}`);
 
 // ══ ⑥ 回測機率模型：順向特徵 p 較高；掃描時 p<56% → ×0.8 並記 btProb；Telegram 含預測勝率 ══
 const bp = await p.evaluate(async (mk) => {

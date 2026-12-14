@@ -860,7 +860,7 @@ async function fetchAllFromBinance(timeframe) {
              三個 30 天段都為正，回撤只有 15m 突破的 1/6）。只用已收盤棒：最近 4 根已收盤棒中，
              最新一根「收盤穿過其前 20 根高/低點且實體同向」者；lvl＝被突破的高/低點，atr＝1H ATR(14)。 */
           ...(() => { try {
-            if (!h1Raw || h1Raw.length < 40) return { h1Brk: null, h1Atr: null };
+            if (!h1Raw || h1Raw.length < 40) return { h1Brk: null, h1Atr: null, h1Rt: null };
             const _k = parseKlines(h1Raw.slice(0, -1));   // 去掉形成中的最後一根
             const n = _k.closes.length; const h1Atr = calcATR(_k.highs, _k.lows, _k.closes, 14);
             let h1Brk = null;
@@ -875,8 +875,25 @@ async function fetchAllFromBinance(timeframe) {
             if (h1Brk) { const later = h1Raw.slice(h1Raw.length - 1 - h1Brk.age); const trig = h1Brk.dir === 'bull' ? h1Brk.lvl + 0.05 * h1Atr : h1Brk.lvl - 0.05 * h1Atr;
               const crossed = later.some(b => h1Brk.dir === 'bull' ? parseFloat(b[2]) >= trig : parseFloat(b[3]) <= trig);
               if (crossed) h1Brk = { ...h1Brk, crossed: true }; }
-            return { h1Brk, h1Atr };
-          } catch(_e) { return { h1Brk: null, h1Atr: null }; } })(),
+            /* 1H 突破回踩（2026-12-14，backtest/bt9.mjs）：177 天 19 幣，用實際拿得到的成交價重驗——
+               「突破後追價的停損單」−0.08R（2,803 筆、7 個月 6 個月為負）；改成「突破確認後在被突破的
+               高/低點掛限價、等回踩」+0.08R（2,324 筆），順 BTC 日線 +0.11R、獲利因子 1.25，逐月全部勝過追價。
+               取最近 12 根已收盤棒內最新一次突破；之後（含形成中那根）從未回到突破位＝限價仍未成交才有效。
+               expiresAt＝突破棒收盤後 12 小時（回測的等待窗）。 */
+            let h1Rt = null;
+            for (let j = n - 1; j >= n - 12 && j >= H1_BRK_LOOKBACK + 1; j--) {
+              let hh = -Infinity, ll = Infinity;
+              for (let q = j - H1_BRK_LOOKBACK; q < j; q++) { hh = Math.max(hh, _k.highs[q]); ll = Math.min(ll, _k.lows[q]); }
+              const c = _k.closes[j], o = _k.opens[j];
+              const dir = c > hh && c > o ? 'bull' : c < ll && c < o ? 'bear' : null; if (!dir) continue;
+              const lvl = dir === 'bull' ? hh : ll;
+              const after = h1Raw.slice(j + 1);   // 突破棒之後（含形成中）
+              const touched = after.some(b => dir === 'bull' ? parseFloat(b[3]) <= lvl : parseFloat(b[2]) >= lvl);
+              if (!touched) h1Rt = { dir, lvl, atr: h1Atr, t: h1Raw[j][0], age: n - 1 - j, expiresAt: h1Raw[j][0] + 13 * 3600e3 };
+              break;   // 只看最新一次突破；它已被回踩過就不往前找舊的
+            }
+            return { h1Brk, h1Atr, h1Rt };
+          } catch(_e) { return { h1Brk: null, h1Atr: null, h1Rt: null }; } })(),
           h4Struct:       h4Sig?.struct     || null,   // 4H 擺動結構（HH/HL、BOS、CHoCH）
           dayStruct:      daySig?.struct    || null,   // 日線擺動結構
         };
@@ -954,6 +971,7 @@ function enrichData(raw) {
       h1Rsi:           item.h1Rsi             ?? null,
       h4Adx:           item.h4Adx             ?? null,
       h1Brk:           item.h1Brk             ?? null,
+      h1Rt:            item.h1Rt              ?? null,
       h1Atr:           item.h1Atr             ?? null,
       bb:              item.bb                ?? null,
       nakedK:          item.nakedK            ?? null,
