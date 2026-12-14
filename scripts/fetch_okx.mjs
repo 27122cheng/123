@@ -2,7 +2,7 @@
 // 來源：OKX 公開 history-candles，newest-first，用 after= 往回翻頁
 import fs from 'node:fs';
 const SYMS = ['BTC','ETH','SOL','BNB','XRP','DOGE','ADA','AVAX','LINK','DOT','LTC','ATOM','NEAR','APT','ARB','OP','SUI','WLD','PEPE','TON'];
-const TFS = [['1H', 2160], ['15m', 4320], ['5m', 6048], ['4H', 560], ['1D', 130]];
+const TFS = [['1H', 4320], ['15m', 11520], ['5m', 17280], ['4H', 1080], ['1D', 365]];   // 2026-12-14：5m 60 天、15m 120 天、1H 180 天（快速單虧損檢討需要涵蓋 10～12 月的樣本外期間）
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 async function get(url) {
   for (let i = 0; i < 5; i++) {
