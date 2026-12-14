@@ -648,7 +648,7 @@ async function init() {
     await _maybeFetchPionex();   // 一般單價格來源＝Pionex 時，先拿到報價再建單／監控
     _bootMark('Pionex報價');
     state.filtered   = [...data];
-    refreshOkxPrices().catch(() => {});
+    if (!(Date.now() - (typeof _okxPricesAt !== "undefined" ? _okxPricesAt : 0) < 5e3)) refreshOkxPrices().catch(() => {});   // Pionex 模式剛配對抓過就不重抓
   } catch (e) {
     console.error('[init] fetchMarketData 失敗，使用空數據', e);
     state.data     = [];
@@ -926,7 +926,7 @@ async function _runRefreshTick(secs) {
     state.data       = data;
     state.dataSource = source;
     await _maybeFetchPionex();   // 一般單價格來源＝Pionex 時，先拿到報價再建單／監控
-    refreshOkxPrices().catch(() => {});
+    if (!(Date.now() - (typeof _okxPricesAt !== "undefined" ? _okxPricesAt : 0) < 5e3)) refreshOkxPrices().catch(() => {});   // Pionex 模式剛配對抓過就不重抓
     hideScanBar();
     /* 背景分頁不畫畫面（2026-10-22）：沒人在看時每輪重建幾千個 DOM 節點是純浪費，也是主機長時間運行
        的記憶體與主執行緒負擔；切回前景時補畫一次。資料處理（建單、監控、通知）照常。 */
@@ -1007,6 +1007,7 @@ async function _runRefreshTick(secs) {
     if (_heavyTurn === 3) await _pt('策略沙盒治理', () => sbxGovernance());
     if (_heavyTurn === 1) await _pt('基本面更新', () => fundRefresh(false));   // 6 小時快取，實際最多每 6 小時打 5 個請求
     await _pt('逐模式實驗室', () => qlabModeTick());   // 每輪最多一個模式、每模式 ≥6 小時一次
+    if (_heavyTurn === 0) await _pt('量化週結算', () => qlabWeeklyTick());   // 每 7 天一次：全域＋各模式一起套用（平常只算與建議）
     if (_heavyTurn === 2) await _pt('回測排程', () => btAutoTick());   // 12 小時一次，背景執行不等待
     if (_heavyTurn === 3) await _pt('組合自動假設', () => expAutoRefresh(false));   // 每天一次：最強優勢／劣勢組合登錄成假設
     try {
@@ -14873,15 +14874,26 @@ function mainTierPass(coin, isLong, btProb) {
   return { ok: false, why: `高勝率模式：預測勝率 ${isFinite(p) ? Math.round(p * 100) + '%' : '—'} <${Math.round(plan.pMin * 100)}% 且 1H RSI 未順向過熱` };
 }
 const _pionexFallbackWhy = {};   // 每個幣最近一次沒用到 Pionex 報價的原因（訊息上直接說）
+/* Pionex 現價（一般單監控與建單用）。2026-12-14 改：
+   · 只有 90 秒內的 Pionex 報價才直接用（舊版 5 分鐘內都用，抓取卡住時拿幾分鐘前的價去比單上價位）。
+   · 報價不新鮮或這輪缺 → 用「掃描價 × 基差」留在 Pionex 價位空間。舊版直接退回掃描價（OKX 空間），
+     Pionex 單的進場／止損卻是 Pionex 空間——兩個空間差幾個 tick 就可能誤判「已成交」或「進場前已破止損」而秒取消。 */
+const PIONEX_FRESH_MS = 90e3;
 function _mainPx(symbol, fallback, trade) {
   try {
     const src = trade ? (trade.priceSrc || 'okx') : mainPriceSrc();
-    if (!String(src).startsWith('pionex') || typeof pionexPrice !== 'function') return fallback;
-    const px = pionexPrice(symbol, src === 'pionex_perp' ? 'perp' : 'spot');
-    if (!(px > 0)) { _pionexFallbackWhy[symbol] = pionexDiag(); return fallback; }
-    if (fallback > 0 && Math.abs(px / fallback - 1) > 0.03) { _pionexFallbackWhy[symbol] = `Pionex ${px} 與掃描價 ${fallback} 差 ${(Math.abs(px / fallback - 1) * 100).toFixed(1)}% > 3%，視為異常`; return fallback; }
-    delete _pionexFallbackWhy[symbol];
-    return px;
+    if (!String(src).startsWith('pionex') || typeof pionexQuote !== 'function') return fallback;
+    const want = src === 'pionex_perp' ? 'perp' : 'spot';
+    const q = pionexQuote(symbol, want);
+    const b = (typeof pionexBasis === 'function') ? pionexBasis(symbol, (q && q.kind) || want) : null;
+    if (q && q.px > 0 && q.age <= PIONEX_FRESH_MS) {
+      if (fallback > 0 && Math.abs(q.px / fallback - 1) > 0.03) { _pionexFallbackWhy[symbol] = `Pionex ${q.px} 與掃描價 ${fallback} 差 ${(Math.abs(q.px / fallback - 1) * 100).toFixed(1)}% > 3%，視為異常`; return b && fallback > 0 ? +(fallback * b.r).toPrecision(9) : fallback; }
+      delete _pionexFallbackWhy[symbol];
+      return q.px;
+    }
+    if (b && fallback > 0) { _pionexFallbackWhy[symbol] = `Pionex 報價${q ? ` ${Math.round(q.age / 1000)} 秒前（不新鮮）` : '本輪缺'}，以基差 ×${b.r.toFixed(5)} 換算`; return +(fallback * b.r).toPrecision(9); }
+    _pionexFallbackWhy[symbol] = q ? `Pionex 報價 ${Math.round(q.age / 1000)} 秒前（不新鮮）且無基差樣本` : pionexDiag();
+    return fallback;
   } catch(_e) { return fallback; }
 }
 /* Pionex 報價現況一句話：給訊息與設定頁用 */
@@ -14908,14 +14920,23 @@ function _coinForMain(coin) {
   try {
     const src = mainPriceSrc();
     if (!src.startsWith('pionex') || !coin) return coin;
-    const okx = parseFloat(coin.price) || 0; const px = _mainPx(coin.symbol, okx);
-    if (!(okx > 0) || !(px > 0) || px === okx) return coin;
-    const r = px / okx;
+    const okx = parseFloat(coin.price) || 0;
     // 實際用到的是合約還是現貨（選合約但該幣沒有合約 ticker 時退回現貨，單上如實記錄）
-    const q = (typeof pionexQuote === 'function') ? pionexQuote(coin.symbol, src === 'pionex_perp' ? 'perp' : 'spot') : null;
-    const usedSrc = (q && q.kind === 'perp') ? 'pionex_perp' : 'pionex';
+    const _want = src === 'pionex_perp' ? 'perp' : 'spot';
+    const q = (typeof pionexQuote === 'function') ? pionexQuote(coin.symbol, _want) : null;
+    const _kind = q ? q.kind : (_want === 'perp' && typeof pionexBasis === 'function' && pionexBasis(coin.symbol, 'perp') ? 'perp' : 'spot');
+    const usedSrc = _kind === 'perp' ? 'pionex_perp' : 'pionex';
+    /* 換算比值：優先用基差中位數（同時刻配對、濾掉時間差雜訊，見 api.js PX_BASIS）；
+       沒有基差樣本時才用「新鮮 Pionex 報價 ÷ 掃描價」，且報價須在 20 秒內——否則不換算、退回 OKX 並寫明原因 */
+    const b = (typeof pionexBasis === 'function') ? pionexBasis(coin.symbol, _kind) : null;
+    let r = null, rSrc = '';
+    if (b) { r = b.r; rSrc = `基差中位數（${b.n} 樣本）`; }
+    else if (q && q.px > 0 && okx > 0 && q.age <= 20e3 && Math.abs(q.px / okx - 1) <= 0.03) { r = q.px / okx; rSrc = '即時比值（基差樣本不足）'; }
+    if (!(okx > 0) || r == null) { _pionexFallbackWhy[coin.symbol] = q ? `Pionex 報價 ${Math.round(q.age / 1000)} 秒前、尚無基差樣本，不換算` : pionexDiag(); return coin; }
+    delete _pionexFallbackWhy[coin.symbol];
+    if (r === 1) return { ...coin, _pxSrc: usedSrc, _pxRatio: 1, _pxRatioSrc: rSrc };
     const sc = v => { const x = parseFloat(v); return isFinite(x) && x > 0 ? +(x * r).toPrecision(9) : v; };
-    const c = { ...coin, price: String(sc(coin.price)), _pxSrc: usedSrc, _pxRatio: +r.toFixed(6) };
+    const c = { ...coin, price: String(sc(coin.price)), _pxSrc: usedSrc, _pxRatio: +r.toFixed(6), _pxRatioSrc: rSrc };
     for (const k of ['ema20', 'ema50', 'ema200', 'h4SwingHigh', 'h4SwingLow', 'atr', 'vwap']) if (c[k] != null) c[k] = sc(c[k]);
     if (coin.bb) c.bb = { ...coin.bb, upper: sc(coin.bb.upper), lower: sc(coin.bb.lower), mid: sc(coin.bb.mid), middle: sc(coin.bb.middle) };
     for (const k of ['dayStruct', 'h4Struct']) if (coin[k]) c[k] = { ...coin[k], lastHigh: sc(coin[k].lastHigh), lastLow: sc(coin[k].lastLow) };
@@ -14944,7 +14965,8 @@ async function pionexTestNow() {
 }
 async function _maybeFetchPionex() {
   if (!mainPriceSrc().startsWith('pionex') || typeof fetchPionexPrices !== 'function') return;
-  try { await fetchPionexPrices(); } catch(_e) {}
+  // 與 OKX 永續快照「同時」抓：兩份快照時間差在 20 秒內才能配對成基差樣本（見 api.js PX_BASIS）
+  try { await Promise.all([fetchPionexPrices(), (typeof refreshOkxPrices === 'function' ? refreshOkxPrices() : null)]); } catch(_e) {}
 }
 const MAIN_DAILY_R_CAP = 3;
 const MAIN_ROUND_CAP   = 3;     // 每輪掃描最多建單數（依機會品質排序先到先得）
@@ -15188,7 +15210,7 @@ const ROT_REGIME_LABEL = {
 /* ── 版本更新偵測 ────────────────────────────────────────────────
    長開分頁跑的是載入時的舊代碼，部署新版後不重新整理不會生效。
    每 30 分鐘抓一次 index.html 比對 app.js 版本參數，發現新版提示重新整理（每版只提示一次）。 */
-const APP_VERSION = '20260823o';  // 需與 index.html 的 app.js?v= 參數同步
+const APP_VERSION = '20260823p';  // 需與 index.html 的 app.js?v= 參數同步
 let _verNotified = '';
 /* 版本檢查升級為「自動更新」（2026-08）：偵測到新版先提示；頁面一轉入背景
    （切分頁/回主畫面）就自動重載套用——不打斷正在看盤的人，但保證下次
@@ -17136,6 +17158,11 @@ async function recordSignalsFromScan(data) {
     // 終審要求 ≥ 建單門檻（無緩衝），監控取消門檻 = 建單門檻−2（遲滯帶），
     // 因此同一份數據絕不可能「建單+通知後馬上被監控取消」。
     // 之後若真被取消，必然是市場數據實際惡化 ≥3 分——那是該取消的單。
+    /* 2026-12-14 修正（使用者回報「過關發送後又馬上取消」）：後來加的軟門讓終審在門檻以下也能過
+       （SQ ≥ 門檻−4、風控分 ≥ 門檻−15，縮倉放行），但單上存的仍是原門檻，監控以「門檻−2」覆核——
+       軟門放行的單下一輪必被取消，上面那條保證被打破。改為把終審實際接受的分數記下來，
+       單上的 sqGate／confGate 取「門檻」與「接受值」較低者：只有比建單當下再惡化 ≥3 分才取消。 */
+    let _acceptSq = null, _acceptConf = null;
     try {
       const _auditTrade = { direction, entry: setup.entry, sl: setup.sl, tp1: setup.tp1, tp2: setup.tp2, tp1FracPlan: setup.tp1FracPlan, canScaleIn };
       _profMark('SQ評分'); const _audit = computeSqMonitorScore(_auditTrade, coin, isLong, { wBias, tBias, btcChg24: _btcChg24 });
@@ -17155,6 +17182,7 @@ async function recordSignalsFromScan(data) {
         console.log(`[pre-audit] ${coin.symbol} 監控口徑風控分 ${_auditConf} < ${_scanGates.minConf - 15}，不建單（硬底線）`);
         _no(`終審風控分 < ${_scanGates.minConf - 15}（硬底線）`); continue;
       } else if (_auditConf < _scanGates.minConf) { _soft(`終審風控分 ${_auditConf} < ${_scanGates.minConf}`, 0.75); }
+      _acceptSq = _audit.sq; _acceptConf = _auditConf;
       // R/R 硬性門檻：賺賠比不足時，那筆單在數學上就不可能有正期望值，
       // 只靠扣風險分擋不住（扣完只要風控分還過門檻仍會進場）。
       // 比較的是「分批出場的加權 R/R」（止盈一落袋 60% + 尾倉到止盈二），
@@ -17377,7 +17405,10 @@ async function recordSignalsFromScan(data) {
       longTermBias: null, canScaleIn,
       scaleIns: [], peakPrice: null,
       sqGrade: _scanSqGrade, sqScore: _scanSqScore, sqGradeLabel: _scanSqLabel, sqFactors: _scanSqFactors,
-      confGate: _scanGates.minConf, sqGate: _scanGates.minSq,  // 建單時的門檻，SQ 監控覆核用同一標準
+      // 建單時的門檻，SQ 監控覆核用同一標準；軟門放行（低於門檻縮倉建單）時取終審實際接受值，見終審處註解
+      confGate: _acceptConf != null ? Math.min(_scanGates.minConf, _acceptConf) : _scanGates.minConf,
+      sqGate: _acceptSq != null && !canScaleIn ? Math.min(_scanGates.minSq, _acceptSq) : _scanGates.minSq,
+      gateNominal: { conf: _scanGates.minConf, sq: _scanGates.minSq },   // 原門檻（研究／診斷用）
       gateRelaxed: _scanGates.relaxed || undefined,  // 配額寬鬆模式建單標記（分組統計/熔斷識別用）
     };
     // 若現價已超過進場位 0.3%，標記為等待回踩
@@ -18134,12 +18165,20 @@ function updateOpenTrades(data) {
       // ── 進場前信號有效性檢查：趨勢反轉或評分跌破門檻則取消掛單 ──
       const nowScore = parseFloat(coin.score) || 50;
       // 趨勢反轉判斷（長線單跳過）
-      const trendReversed = !isLongTermTrade && (isLong
-        ? coin.trend?.includes('看跌')
-        : coin.trend?.includes('看漲'));
+      /* 2026-12-14 修正（「過關發送後又馬上取消」第二個來源）：評分貼近中性時方向可由確信度決定
+         （dirSource='conviction'，例如評分 46 仍做多）。這種單建單當下評分就已 <50、趨勢也可能已是反向標籤，
+         舊判斷「多單評分 <50＝失效」第一輪就成立，連續 2 輪（約 1 分鐘）就取消。
+         改為：建單當下就已經是的「反向讀數」不算反轉——評分要比建單時再往反向走 4 分以上、
+         趨勢要從非反向變成反向，才算真的反轉。一般（評分決定方向）的單不受影響。 */
+      const _entSc = parseFloat(trade.score);
+      const _convDir = trade.dirSource === 'conviction' && isFinite(_entSc);
+      const _trAgainst = t => isLong ? String(t || '').includes('看跌') : String(t || '').includes('看漲');
+      const trendReversed = !isLongTermTrade && _trAgainst(coin.trend) && !_trAgainst(trade.trend);
       // 評分方向反轉判斷：與 recordSignalsFromScan 建立方向門檻完全一致（score>50=多，score<50=空）
       // 僅在方向真正反轉時取消，避免 score 落在 46-49 或 51-54 的正常弱信號被誤判為失效
-      const scoreFailed = isLong ? nowScore < 50 : nowScore > 50;
+      const scoreFailed = _convDir
+        ? (isLong ? nowScore < Math.min(50, _entSc) - 4 : nowScore > Math.max(50, _entSc) + 4)
+        : (isLong ? nowScore < 50 : nowScore > 50);
       // 信號轉弱（長線單跳過；短線單以 scoreFailed 為主，避免評分短暫波動觸發過早取消）
       // 注意：signalWeak 門檻從 68 移除，改為只在 trendReversed 或 scoreFailed 時才取消
       const signalWeak = false; // 已廢棄：原 nowScore < 68 會讓剛建立的掛單立即被取消（建立門檻75 vs 取消門檻68）
@@ -24343,6 +24382,8 @@ function qlabAutoDecide(opts = {}) {
     }
     const lastAt = cur ? (cur.appliedAt || 0) : 0;
     const hrs = (now - lastAt) / 3600000;
+    // 2026-12-14 週結算：平常只計算與複查（回滾照樣即時），「套用新參數」只在每週結算時做（見 qlabWeeklyTick）
+    if (!force && !opts.weekly) { out.why = `等每週結算再套用（下次 ${qlabWeeklyNextText()}）`; return out; }
     if (!force && lastAt && hrs < QLAB_APPLY.cooldownH) {
       out.why = `距上次調整僅 ${hrs.toFixed(1)} 小時（需 ≥${QLAB_APPLY.cooldownH}）`; return out;
     }
@@ -24453,6 +24494,7 @@ function qlabModeDecide(mode, opts = {}) {
     const sl = Math.max(SCALP_CFG.slMultMin, Math.min(SCALP_CFG.slMultMax, grid.best.slMult));
     const t1 = Math.max(0.4, Math.min(2.0, grid.best.tp1R)), t2 = Math.max(t1 + 0.2, Math.min(3.0, grid.best.tp2R));
     cur.recommend = { slMult: sl, tp1R: t1, tp2R: t2, delta, wfEdge: wf.edge, at: now };
+    if (out.canApply && !force && !opts.weekly) { cur.lastWhy = `建議 止損 ${sl}／止盈 ${t1}R/${t2}R（多賺 ${delta}R、樣本外 +${wf.edge}R）——等每週結算套用（下次 ${qlabWeeklyNextText()}）`; persist(); out.why = cur.lastWhy; out.action = 'recommend'; return out; }
     if (!out.canApply) { cur.lastWhy = `建議 止損 ${sl}／止盈 ${t1}R/${t2}R（多賺 ${delta}R、樣本外 +${wf.edge}R）——未套用：${gate}`; persist(); out.why = cur.lastWhy; out.action = 'recommend'; return out; }
     const prevExp = trades.reduce((a, t) => a + (parseFloat(t.pnlR) || 0), 0) / trades.length;
     cur.history = (cur.history || []).concat([{ at: now, action: 'apply', from: baseCfg, to: { slMult: sl, tp1R: t1, tp2R: t2 }, why: `樣本 ${trades.length} 筆、網格多賺 ${delta}R、樣本外贏 ${wf.edge}R` }]).slice(-12);
@@ -24462,6 +24504,53 @@ function qlabModeDecide(mode, opts = {}) {
     out.action = 'apply'; out.why = cur.lastWhy; out.to = { slMult: sl, tp1R: t1, tp2R: t2 };
     return out;
   } catch(e) { out.why = '判斷失敗：' + (e && e.message); return out; }
+}
+/* ── 每週結算（2026-12-14，使用者：「量化實驗室自己每個禮拜自動套用有用數據」）──────────────
+   之前：每個模式每 6 小時算一次、只要過門檻且距上次 24 小時就套用——參數可能天天換，
+   每次換完複查要 20 筆，還沒複查完下一組又來了，看不出哪一組真的有用。
+   現在：計算與建議照常持續（頁面看得到「如果現在套用會是什麼」），套用後的退步回滾照常即時；
+   「套用新參數」集中在每 7 天一次的週結算：全域＋每個模式一起判斷、一起套用，結果寫進週報（實驗室頁與健康日誌）。
+   套用門檻不變（樣本數、鄰域最佳多賺、樣本外驗證），設定頁「允許自動調整」關閉時週結算只記建議不套用。 */
+const QLAB_WEEKLY = { everyDays: 7, key: 'csp_qlab_weekly' };
+function loadQlabWeekly() { try { const o = JSON.parse(localStorage.getItem(QLAB_WEEKLY.key) || 'null'); return (o && typeof o === 'object') ? o : { at: 0, history: [] }; } catch(_e) { return { at: 0, history: [] }; } }
+function qlabWeeklyNextAt() {
+  const w = loadQlabWeekly();
+  // 從未結算過：以安裝後第一次掃描起算一週（不在開頁當下就動參數）
+  if (!w.at) { if (!w.armedAt) { w.armedAt = Date.now(); try { localStorage.setItem(QLAB_WEEKLY.key, JSON.stringify(w)); } catch(_e) {} } return w.armedAt + QLAB_WEEKLY.everyDays * 86400e3; }
+  return w.at + QLAB_WEEKLY.everyDays * 86400e3;
+}
+function qlabWeeklyNextText() { try { return new Date(qlabWeeklyNextAt()).toLocaleString('zh-TW', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }); } catch(_e) { return '—'; } }
+function qlabWeeklyTick(opts = {}) {
+  try {
+    if (!opts.force && !isSignalMaster()) return null;
+    const now = Date.now();
+    if (!opts.force && now < qlabWeeklyNextAt()) return null;
+    const res = [];
+    const g = qlabAutoDecide({ weekly: true });
+    res.push({ scope: '全域', action: g.action, why: g.why });
+    for (const mode of Object.keys(SCALP_MODE_LABEL)) {
+      const r = qlabModeDecide(mode, { weekly: true });
+      res.push({ scope: SCALP_MODE_LABEL[mode] || mode, action: r.action, why: r.why });
+    }
+    const applied = res.filter(r => r.action === 'apply').length, rolled = res.filter(r => r.action === 'rollback').length, rec = res.filter(r => r.action === 'recommend').length;
+    const w = loadQlabWeekly();
+    const entry = { at: now, applied, rolled, rec, res };
+    const out = { at: now, history: [entry].concat(w.history || []).slice(0, 8) };
+    try { localStorage.setItem(QLAB_WEEKLY.key, JSON.stringify(out)); } catch(_e) {}
+    try { _healthNote('qlab-weekly', `量化實驗室週結算：套用 ${applied}、回滾 ${rolled}、僅建議 ${rec}（${res.filter(r => r.action !== 'none').map(r => r.scope + '：' + (r.action === 'apply' ? '套用' : r.action === 'rollback' ? '回滾' : '建議')).join('、') || '全部維持現狀'}）`); } catch(_e) {}
+    return entry;
+  } catch(e) { console.warn('[qlab-weekly]', e); return null; }
+}
+function qlabWeeklyHtml() {
+  const w = loadQlabWeekly(); const last = (w.history || [])[0];
+  const fmtT = ts => ts ? new Date(ts).toLocaleString('zh-TW', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—';
+  const lab = a => a === 'apply' ? '<span style="color:#22c55e">套用</span>' : a === 'rollback' ? '<span style="color:var(--bear)">回滾</span>' : a === 'recommend' ? '<span style="color:#f59e0b">僅建議</span>' : '<span style="color:var(--text3)">維持</span>';
+  return `<div style="background:var(--card);border:1px solid var(--border);border-radius:10px;padding:11px 13px;margin-bottom:12px">
+    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><span style="font-size:0.84rem;font-weight:700">📅 每週結算（自動套用）</span>
+      <span style="font-size:0.72rem;color:var(--text3)">上次 ${fmtT(w.at)}　·　下次 <b>${qlabWeeklyNextText()}</b>　·　平常只計算與建議，退步回滾即時；新參數每 ${QLAB_WEEKLY.everyDays} 天一起套用一次</span>
+      <button class="btn-ghost" style="font-size:0.7rem;padding:2px 8px;margin-left:auto" onclick="qlabWeeklyTick({force:true});renderLabPage()">立即結算</button></div>
+    ${last ? `<div style="font-size:0.72rem;color:var(--text2);margin-top:6px;line-height:1.7">${last.res.map(r => `<div>· ${r.scope}：${lab(r.action)}　<span style="color:var(--text3)">${String(r.why || '').slice(0, 120)}</span></div>`).join('')}</div>` : '<div style="font-size:0.72rem;color:var(--text3);margin-top:6px">尚未結算過</div>'}
+  </div>`;
 }
 /* 掃描後段：每輪只跑一個「最久沒跑」且距上次 ≥6 小時的模式（網格 240 組 × 樣本重放，毫秒級） */
 function qlabModeTick() {
@@ -24618,7 +24707,7 @@ function buildQuantLabHtml() {
   </div>`;
 
   if (trades.length < QLAB_MIN) {
-    return head + modeBar + buildScalpPnlAnatomyHtml() + buildWinupHtml() + buildWinupProbeHtml() + buildReentryHtml() + applyCard + buildQlabModeHtml() + archCard + caveat + `
+    return head + modeBar + buildScalpPnlAnatomyHtml() + buildWinupHtml() + buildWinupProbeHtml() + buildReentryHtml() + applyCard + qlabWeeklyHtml() + buildQlabModeHtml() + archCard + caveat + `
       <div style="background:var(--card);border:1px solid var(--border);border-radius:10px;padding:20px;
           text-align:center;color:var(--text3);font-size:0.86rem">
         可重放樣本 <b style="color:var(--text1)">${trades.length}</b> / ${QLAB_MIN} 筆<br>
@@ -24797,7 +24886,7 @@ function buildQuantLabHtml() {
       避免把過擬合誤認為改善。參數位於 <code>SCALP_CFG</code>。</div>
   </div>`;
 
-  return head + modeBar + buildScalpPnlAnatomyHtml() + buildWinupHtml() + buildWinupProbeHtml() + buildReentryHtml() + applyCard + buildQlabModeHtml() + archCard + caveat + bestCard + wfCard
+  return head + modeBar + buildScalpPnlAnatomyHtml() + buildWinupHtml() + buildWinupProbeHtml() + buildReentryHtml() + applyCard + qlabWeeklyHtml() + buildQlabModeHtml() + archCard + caveat + bestCard + wfCard
     + sweepTable('🛑 止損倍數掃描（其他參數固定為目前值）', slRows, v => `${v}×ATR`, base.slMult,
         '止損放寬會減少被雜訊掃掉的次數，但每筆虧損變大、R/R 變差——這張表就是在找那個平衡點。')
     + sweepTable('🎯 止盈一掃描', t1Rows, v => `${v}R`, base.tp1R, null)
@@ -28861,6 +28950,15 @@ const SCALP_CFG = {
   pruneMinN:        20,    // 至少幾筆已完結才有資格被停用（樣本不足不下結論）
   pruneWrLbFloor:   38,    // 勝率 Wilson 下界低於此且期望值為負 → 停用
   pruneRetestHours: 8,     // 被停用的模式每隔幾小時仍放行一筆「探索單」重新驗證
+  /* 2026-12-14（使用者：快速單一直虧損）：bt8 忠實重放現行快速單 1,343 筆（19 幣、5m、21 天）
+     勝率 36%、期望 −0.14R/筆、六個模式全負、三等分全負；加時段／1H 同向／ADX／BTC 濾網、
+     改止損／止盈／保本／停滯、搬到 15m、改用突破停損單——沒有任何一組翻正。
+     結論：問題不在學習或指標，是 5m 級別扣掉 0.1% 來回手續費後沒有邊際。
+     → 改「先證明、再發送」：所有模式照常建單、追蹤、學習（觀察單），但 Telegram 只發
+       「自己的實測紀錄已證明正期望」的模式；未證明的模式不再讓使用者真的下單賠錢。 */
+  paperUntilProven: true,  // true＝未證明正期望的模式只記觀察單、不發 Telegram
+  proveMinN:        30,    // 至少幾筆已完結（含觀察單）才有資格「轉實發」
+  proveRecentN:     20,    // 最近這幾筆的期望值也必須 >0（防止靠早期運氣過關）
   // 相關性控管：同方向持倉本質上是同一筆賭注，大盤一動全部一起中止損。
   // 以「同向風險金額佔權益的 %」取代單純的筆數上限，才真正控得住回撤。
   maxSameDirRiskPct: 2.4,  // 同方向未實現風險上限（權益 %）→ 單邊最多約 4 筆
@@ -29325,6 +29423,28 @@ function scalpModeGate(mode) {
              why: `期望值 ${exp.toFixed(3)}R、勝率下界 ${wrLb.toFixed(0)}% < ${cfg.pruneWrLbFloor}% → 自動停用`
                  + `（${cfg.pruneRetestHours} 小時後放行一筆探索單）` };
   } catch(_e) { return { allow: true }; }
+}
+
+/* ── 先證明、再發送（2026-12-14）────────────────────────────────
+   回傳 { live, why, n, exp, recent }：live=true 才發 Telegram（使用者會真的下單）；
+   false＝觀察單：照常建單／追蹤／計入統計與學習，只是不發訊號。
+   證明標準：該模式已完結 ≥ proveMinN 筆、整體期望 >0、最近 proveRecentN 筆期望也 >0。
+   觀察單與實發單用同一套價位追蹤，所以觀察單的成績就是「若照發會得到的成績」。 */
+function scalpModeLive(mode) {
+  const cfg = SCALP_CFG;
+  try {
+    if (!cfg.paperUntilProven) return { live: true, why: '未啟用先證明再發送' };
+    const closed = loadScalpLog().filter(t => t.status === 'closed' && t.mode === mode && isFinite(parseFloat(t.pnlR)))
+      .sort((a, b) => (a.closedAt || a.exitTime || a.timestamp || 0) - (b.closedAt || b.exitTime || b.timestamp || 0));
+    const n = closed.length;
+    const mean = a => a.length ? a.reduce((x, t) => x + parseFloat(t.pnlR), 0) / a.length : 0;
+    const exp = mean(closed), recent = mean(closed.slice(-cfg.proveRecentN));
+    const lbl = SCALP_MODE_LABEL[mode] || mode;
+    if (n < cfg.proveMinN) return { live: false, n, exp, recent, why: `${lbl} 觀察中：已完結 ${n}/${cfg.proveMinN} 筆，樣本不足不發送` };
+    if (!(exp > 0)) return { live: false, n, exp, recent, why: `${lbl} 觀察中：${n} 筆期望 ${exp.toFixed(3)}R ≤ 0，不發送` };
+    if (!(recent > 0)) return { live: false, n, exp, recent, why: `${lbl} 觀察中：最近 ${cfg.proveRecentN} 筆期望 ${recent.toFixed(3)}R ≤ 0，不發送` };
+    return { live: true, n, exp, recent, why: `${lbl} 已證明：${n} 筆期望 +${exp.toFixed(3)}R、最近 ${cfg.proveRecentN} 筆 +${recent.toFixed(3)}R` };
+  } catch(_e) { return { live: false, why: '證明檢查失敗，保守不發送' }; }
 }
 
 /* ── 部位大小的品質加權與降檔 ──────────────────────────────────
@@ -30365,6 +30485,8 @@ async function recordScalpSignals(data) {
         probeTag: null,
         note: `快進快出（${SCALP_MODE_LABEL[setup.mode] || setup.mode}）`,
       };
+      // 先證明、再發送：未證明正期望的模式記為觀察單（照常追蹤，不發 Telegram）
+      try { const _lv = scalpModeLive(setup.mode); t.paper = !_lv.live; t.paperWhy = _lv.why; if (t.paper) t.note += '｜觀察單（未發送）'; } catch(_e) {}
       t.okxAdjusted = true;   // 資料層已對齊 OKX 價格空間，無需再換算
       // 探路單認領：這筆若是某個被封鎖的桶放行的取樣單，標記起來供實驗室單獨統計
       try { t.probeTag = winupClaimProbe(winupTagsOf('scalp', t)); } catch(_e) {}
@@ -30689,6 +30811,7 @@ function sendScalpTelegram(t, kind, extra = {}) {
   try {
     const s = loadSettings();
     if (!s.notifScalp || !s.tgToken2 || !s.tgChatId2) return;
+    if (t && t.paper === true) return;   // 觀察單：模式尚未證明正期望，整筆（進場到結束）都不發
     // 動態內容一律跳脫：訊息以 HTML 模式送出，未跳脫的 < > & 會讓 Telegram
     // 回 400 而整則消失。模板自己的 <b> 標籤不經過這裡。
     const _e = (typeof tgEsc === 'function') ? tgEsc
@@ -31102,15 +31225,21 @@ function _scalpModePanel() {
     const chip = (m) => {
       const g = gateOf(m), on = SCALP_CFG[SCALP_MODE_CFGKEY[m]] !== false && g.allow;
       const lbl = (SCALP_MODE_LABEL[m] || m).split(' ')[0] + ' ' + (SCALP_MODE_LABEL[m] || m).slice(2);
-      return `<span title="${(g.why || '').replace(/"/g, '')}" style="font-size:0.72rem;padding:2px 8px;
+      const lv = on ? scalpModeLive(m) : { live: false };   // 啟用中再分「實發」與「觀察（不發 Telegram）」
+      const why = [g.why, on ? lv.why : ''].filter(Boolean).join('；');
+      const bg = !on ? 'rgba(239,68,68,.12)' : lv.live ? 'rgba(34,197,94,.12)' : 'rgba(234,179,8,.12)';
+      const fg = !on ? '#ef4444' : lv.live ? '#22c55e' : '#eab308';
+      return `<span title="${why.replace(/"/g, '')}" style="font-size:0.72rem;padding:2px 8px;
         border-radius:12px;margin:0 5px 4px 0;display:inline-block;
-        background:${on ? 'rgba(34,197,94,.12)' : 'rgba(239,68,68,.12)'};
-        color:${on ? '#22c55e' : '#ef4444'}">${lbl} ${on ? '啟用' : '停用'}</span>`;
+        background:${bg};color:${fg}">${lbl} ${!on ? '停用' : lv.live ? '實發' : '觀察'}</span>`;
     };
     const head = `<div style="margin-bottom:4px;font-size:0.74rem;color:var(--text3)">順勢家族（趨勢市場）</div>
       <div style="margin-bottom:6px">${['retest','trap','pullback','breakout','momentum'].map(chip).join('')}</div>
       <div style="margin-bottom:4px;font-size:0.74rem;color:var(--text3)">回歸家族（盤整市場）</div>
-      <div style="margin-bottom:7px">${['range','vwapRev','exhaust'].map(chip).join('')}</div>`;
+      <div style="margin-bottom:7px">${['range','vwapRev','exhaust'].map(chip).join('')}</div>
+      ${SCALP_CFG.paperUntilProven ? `<div style="margin-bottom:7px;font-size:0.72rem;color:var(--text3)">
+        🟢 實發＝自己的紀錄已證明正期望（≥${SCALP_CFG.proveMinN} 筆且最近 ${SCALP_CFG.proveRecentN} 筆仍為正），會發 Telegram；
+        🟡 觀察＝照常建單追蹤，但<b>不發訊號</b>（回測現行快速單 1,343 筆期望 −0.14R，未證明前不讓你真的下單）</div>` : ''}`;
     if (!rows.length) return `<div style="background:var(--card);border:1px solid var(--border);
       border-radius:10px;padding:10px 12px;margin-top:12px">
       <div style="font-size:0.84rem;font-weight:700;margin-bottom:6px">🎯 分模式勝率</div>${head}

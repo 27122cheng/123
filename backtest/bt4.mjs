@@ -36,9 +36,15 @@ function genH1({ slMult = 1.0, slFloor = 0.01, hold = 72, tp1 = 1.0, tp2 = 2.5, 
         const key = isLong ? 1 : 0; if (i - last[key] < 6) continue; if (isLong ? !c.h4Up : !c.h4Dn) continue;
         const lvl = isLong ? hhv(b, i, look) : llv(b, i, look); const brk = (isLong ? b[i][4] > lvl && b[i][4] > b[i][1] : b[i][4] < lvl && b[i][4] < b[i][1]); if (!brk) continue; last[key] = i;
         const trig = isLong ? lvl + 0.05 * A[i] : lvl - 0.05 * A[i]; let k = -1;
+        // BT_FILL（2026-12-14 補）：trig＝舊假設（一律觸發價成交，開盤已穿過也給觸發價＝偏樂觀）；
+        //   open＝開盤已穿過以開盤價成交；live＝實盤規則（突破棒收在觸發位內側、成交棒開在內側才成交）
+        const FILL = process.env.BT_FILL || 'trig';
+        if (FILL === 'live' && (isLong ? b[i][4] >= trig : b[i][4] <= trig)) continue;
         for (let j = i + 1; j <= Math.min(b.length - 1, i + 4); j++) if (isLong ? b[j][2] >= trig : b[j][3] <= trig) { k = j; break; }
         if (k < 0) continue;
-        const entry = trig * (isLong ? 1.0005 : 0.9995); const risk = Math.max(slMult * A[i], slFloor * entry); const sl = isLong ? entry - risk : entry + risk;
+        if (FILL === 'live' && (isLong ? b[k][1] >= trig : b[k][1] <= trig)) continue;
+        const px0 = FILL === 'open' ? (isLong ? Math.max(trig, b[k][1]) : Math.min(trig, b[k][1])) : trig;
+        const entry = px0 * (isLong ? 1.0005 : 0.9995); const risk = Math.max(slMult * A[i], slFloor * entry); const sl = isLong ? entry - risk : entry + risk;
         const r = simulate(b, k, isLong, entry, sl, tp1, tp2, hold, FEE_RT * entry / risk, p1, lock); if (r) out.push({ ...r, t: b[k][0], isLong, c, sym, riskPct: risk / entry });
       }
     }

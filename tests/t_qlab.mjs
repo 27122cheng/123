@@ -59,6 +59,24 @@ const r5 = await p.evaluate(() => { navigateTo('lab'); try { setLabTab('quant');
 if (!r5.ok) throw new Error('⑤ 實驗室頁錯誤：' + JSON.stringify(r5));
 console.log('✓ ⑤ 實驗室頁含「逐模式參數實驗」面板');
 
+// ⑥ 每週結算：允許自動調整（未設定）時，平常只建議、不套用；週結算到期才一起套用；未到期不動；頁面有週結算卡
+const r6 = await p.evaluate(() => {
+  localStorage.removeItem('csp_qlab_mode'); _qlabModeCache = null; localStorage.removeItem('csp_qlab_weekly');
+  const s = loadSettings(); s.qlabAutoApply = true; s.learnFreezeUntil = 0; s.learnFreezeInit = true; saveSettings(s); state.settings = loadSettings();
+  isSignalMaster = () => true;
+  const daily = qlabModeDecide('trap');                     // 平常：有建議但不套用
+  const activeDaily = !!loadQlabMode().modes.trap.active;
+  const notDue = qlabWeeklyTick();                          // 第一次：起算一週，不在當下動參數
+  const w = JSON.parse(localStorage.getItem('csp_qlab_weekly')); w.armedAt = Date.now() - 8 * 86400e3; localStorage.setItem('csp_qlab_weekly', JSON.stringify(w));
+  const due = qlabWeeklyTick();                             // 到期：一起判斷、套用
+  const activeWeekly = !!loadQlabMode().modes.trap.active;
+  const again = qlabWeeklyTick();                           // 剛結算過：下週才再跑
+  navigateTo('lab'); setLabTab('quant'); const page = document.getElementById('page-lab').textContent; setLabTab('main');
+  return { dailyAction: daily.action, dailyWhy: daily.why, activeDaily, notDue, due: due && { applied: due.applied, n: due.res.length, trap: (due.res.find(r => r.scope === SCALP_MODE_LABEL.trap) || {}).action }, activeWeekly, again, card: page.includes('每週結算') && page.includes('下次') };
+});
+if (r6.dailyAction !== 'recommend' || !/每週結算/.test(r6.dailyWhy) || r6.activeDaily || r6.notDue !== null || !r6.due || r6.due.trap !== 'apply' || !r6.activeWeekly || r6.again !== null || !r6.card) throw new Error('⑥ 每週結算錯誤：' + JSON.stringify(r6));
+console.log(`✓ ⑥ 每週結算：平常 → ${r6.dailyAction}（${r6.dailyWhy.slice(0, 30)}…）、不套用；到期 → ${r6.due.n} 項一起判斷、trap 套用 ${r6.due.applied} 項；剛結算過不重跑；實驗室頁有週結算卡`);
+
 await p.evaluate(k => { for (const [key, v] of [['csp_scalp_log', k.sl], ['csp_qlab_mode', k.qm], ['csp_bt_hist', k.bh], ['csp_settings', k.st]]) { if (v) localStorage.setItem(key, v); else localStorage.removeItem(key); } _qlabModeCache = null; }, keep);
 if (errs.length) throw new Error('頁面錯誤：' + errs.join(' | '));
 console.log('ALL PASS t_qlab');

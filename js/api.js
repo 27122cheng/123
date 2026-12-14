@@ -218,6 +218,7 @@ async function refreshOkxPrices() {
     _okxPricesCount = Object.keys(_okxPrices).length;
     _okxPricesAt = Date.now();
     _okxPricesErr = '';
+    try { if (typeof _pxBasisSample === 'function') _pxBasisSample(); } catch(_e) {}   // 與 Pionex 快照配對取基差（誰後到誰配）
     feedStamp('price', true, _okxPricesCount + ' 個幣種');
   } catch(e) {
     _okxPricesErr = String(e?.message || e);
@@ -1765,20 +1766,61 @@ async function fetchPionexPrices() {
     const j = await r.json();
     const nS = j && j.prices ? Object.keys(j.prices).length : 0, nP = j && j.perp ? Object.keys(j.perp).length : 0;
     if (j && j.ok && (nS || nP)) {
-      _pionexPx = { at: Date.now(), prices: j.prices || {}, perp: j.perp || {}, sample: j.sample || null, err: j.err || null };
+      // 報價真正的取樣時間：伺服器端抓取時間（可能是 10 秒快取），與本機時鐘差太多就用收到的時間
+      const _cn = Date.now(), _sa = parseFloat(j.at);
+      const snapAt = (isFinite(_sa) && _sa <= _cn + 5e3 && _sa >= _cn - 30e3) ? _sa : _cn;
+      _pionexPx = { at: _cn, snapAt, prices: j.prices || {}, perp: j.perp || {}, sample: j.sample || null, err: j.err || null };
+      try { _pxBasisSample(); } catch(_e) {}
       try { feedStamp('pionex', true, `同源代理（現貨 ${nS}／合約 ${nP}）`); } catch(_e) {}
     } else { _pionexPx.err = (j && j.err) || { spot: 'empty', perp: 'empty' }; _pionexPx.sample = (j && j.sample) || null; try { feedStamp('pionex', false, JSON.stringify(j && j.err)); } catch(_e) {} }
   } catch(e) { _pionexPx.err = { spot: String(e && e.message), perp: String(e && e.message) }; try { feedStamp('pionex', false, e && e.message); } catch(_e) {} }
   return _pionexPx.prices;
 }
-/* kind='perp' 優先取合約報價，沒有該幣的合約 ticker 時退回現貨（回傳 {px, kind}） */
+/* kind='perp' 優先取合約報價，沒有該幣的合約 ticker 時退回現貨（回傳 {px, kind, age}；age＝報價取樣距今毫秒） */
 function pionexQuote(symbol, kind) {
   if (Date.now() - _pionexPx.at > 5 * 60e3) return null;   // 5 分鐘內的報價才算有效
-  if (kind === 'perp') { const v = _pionexPx.perp[symbol]; if (isFinite(v) && v > 0) return { px: v, kind: 'perp' }; }
+  const age = Date.now() - (_pionexPx.snapAt || _pionexPx.at);
+  if (kind === 'perp') { const v = _pionexPx.perp[symbol]; if (isFinite(v) && v > 0) return { px: v, kind: 'perp', age }; }
   const v = _pionexPx.prices[symbol];
-  return (isFinite(v) && v > 0) ? { px: v, kind: 'spot' } : null;
+  return (isFinite(v) && v > 0) ? { px: v, kind: 'spot', age } : null;
 }
 function pionexPrice(symbol, kind) { const q = pionexQuote(symbol, kind); return q ? q.px : null; }
+
+/* ── Pionex／OKX 基差（2026-12-14，使用者回報「一般單有些跟 Pionex 實際合約價格偏差」）──
+   一般單的結構價位（突破位、止損、止盈）都在 OKX 價位空間算出，再乘「Pionex ÷ 參考價」換到 Pionex。
+   舊做法用「這一刻的 Pionex 報價 ÷ 掃描現價」：Pionex 報價可以是 5 分鐘內任何一份（抓取失敗時沿用舊的）、
+   掃描現價又是幾十秒前分批抓的——兩個不同時間的價格相除，比值裡混進的是「這段時間行情走了多少」，
+   整組價位跟著偏。跟 2026-10-02 WLD 那次（舊報價快取扭曲訊息 1.4%）是同一類錯誤。
+   改為：每次拿到 Pionex 快照，就跟 20 秒內的 OKX 永續快照配對取比值（兩邊都是全市場 ticker、同一時刻），
+   每幣保留最近 9 個樣本、30 分鐘內的中位數＝基差。交易所間同幣種的基差很穩定，中位數把時間差雜訊濾掉。 */
+const PX_BASIS = { pairMs: 20e3, keep: 9, maxAgeMs: 30 * 60e3, minN: 3, maxDev: 0.03 };
+const _pxBasis = { perp: {}, spot: {} };
+function _pxBasisSample() {
+  const pAt = _pionexPx.snapAt || _pionexPx.at, oAt = (typeof _okxPricesAt !== 'undefined') ? _okxPricesAt : 0;
+  if (!pAt || !oAt || Math.abs(pAt - oAt) > PX_BASIS.pairMs) return 0;
+  let n = 0; const t = Math.max(pAt, oAt);
+  for (const kind of ['perp', 'spot']) {
+    const tbl = kind === 'perp' ? _pionexPx.perp : _pionexPx.prices;
+    for (const sym of Object.keys(tbl || {})) {
+      const p = tbl[sym], o = _okxPrices[sym.replace('/', '')];
+      if (!(p > 0) || !(o > 0)) continue;
+      const r = p / o; if (Math.abs(r - 1) > PX_BASIS.maxDev) continue;   // 代號撞名／異常報價
+      const arr = _pxBasis[kind][sym] || (_pxBasis[kind][sym] = []);
+      if (arr.length && arr[arr.length - 1].t === t) continue;
+      arr.push({ r, t }); if (arr.length > PX_BASIS.keep) arr.shift(); n++;
+    }
+  }
+  return n;
+}
+/* 該幣的 Pionex÷OKX 基差（中位數）；樣本不足回 null */
+function pionexBasis(symbol, kind) {
+  const arr = (_pxBasis[kind] || {})[symbol]; if (!arr) return null;
+  const cut = Date.now() - PX_BASIS.maxAgeMs;
+  const rs = arr.filter(x => x.t >= cut).map(x => x.r).sort((a, b) => a - b);
+  if (rs.length < PX_BASIS.minN) return null;
+  const m = rs.length >> 1; const r = rs.length % 2 ? rs[m] : (rs[m - 1] + rs[m]) / 2;
+  return { r, n: rs.length, spread: rs[rs.length - 1] - rs[0] };
+}
 
 /* ── 真實加密貨幣新聞抓取（RSS via rss2json + CoinGecko fallback）── */
 let _cryptoNewsCache = null;
