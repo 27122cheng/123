@@ -176,6 +176,7 @@ function _diagBundle() {
     perf: (() => { try { return _perfSummaryForDiag(); } catch(_e) { return null; } })(), health: (() => { try { return _healthSnapshot(); } catch(_e) { return null; } })(), feeds: (() => { try { return feedHealth().map(f => ({ k: f.key, s: f.state, age: f.ageMs != null ? Math.round(f.ageMs / 60000) : null, fail: f.fail, note: f.note })); } catch(_e) { return null; } })(), relay: (() => { try { return relayStatus(); } catch(_e) { return null; } })(), okxChannel: (typeof _okxChannel !== 'undefined') ? _okxChannel : null, rejects: (() => { try { const o = {}; for (const k of Object.keys(_scalpReject || {})) if (!k.startsWith('_')) o[k] = _scalpReject[k]; return o; } catch(_e) { return null; } })(), funnel: get('csp_scan_funnel'),
     navType: (() => { try { const e = performance.getEntriesByType('navigation')[0]; return e ? e.type : null; } catch(_e) { return null; } })(), crashReports: (typeof _crashReports !== 'undefined') ? _crashReports : null, reportingHeader: (typeof _reportingHeader !== 'undefined') ? _reportingHeader : null, visLogPrev: get('csp_vis_log_prev'), visLog: (typeof _visLog !== 'undefined') ? _visLog : null, keepAlive: (typeof _keepAlive !== 'undefined') ? _keepAlive : null, bisect: (typeof _bisect !== 'undefined') ? _bisect : null, prevPend: (typeof _prevPend !== 'undefined') ? _prevPend : null, pendNow: (typeof _readPendCookie === 'function') ? _readPendCookie() : null, stepSeq: (typeof _stepSeq !== 'undefined') ? _stepSeq : null, noLs: (typeof NO_LS !== 'undefined') ? NO_LS : null, cards: (typeof _cardsAllow !== 'undefined') ? _cardsAllow : null, autoNoCards: (typeof _autoNoCards !== 'undefined') ? _autoNoCards : null,
     guard: (() => { try { return { state: _guardState(), log: _guardLog(), revivedAt: get('csp_revived_at') }; } catch(_e) { return null; } })(),
+    dashHeal: (() => { try { return { n: _dashHealN, last: _dashHealLast, armed: !!_dashHealTimer, noData: _dashNoDataCards(), newsRealAt: _newsRealAt || null }; } catch(_e) { return null; } })(),
     settings: (() => { try { const s = loadSettings(); return { refreshInterval: s.refreshInterval, signalMaster: s.signalMaster, idleStopHours: s.idleStopHours, keepAwake: s.keepAwake, cloudSync: s.cloudSync, mainMode: s.mainMode, trailMode: s.trailMode, scalpEnabled: s.scalpEnabled }; } catch(_e) { return null; } })(),
     pairs: (() => { try { return loadPairs().length; } catch(_e) { return null; } })(), lsKB: (typeof _lsUsageKB === 'function') ? _lsUsageKB() : null };
   return '```json\n' + JSON.stringify(b, null, 1) + '\n```';
@@ -374,6 +375,7 @@ function retryDashboardWidgets() {
   try { if (typeof loadDashboardNews === 'function') loadDashboardNews().catch(e => console.warn('[retry-news]', e)); } catch(_e) {}
   try { backgroundExtremeRevScan().then(() => renderErDashboardWidget()).catch(e => console.warn('[retry-er]', e)); } catch(_e) {}
   _dashWidgetWatchdog();
+  _dashHealN = 0;   // 手動重試＝重新起算退避
 }
 /* 25 秒後仍卡在「載入中」的卡片 → 換成明確的失敗狀態＋重試鈕，
    不再無限轉圈讓人以為整站壞掉（掃描與交易功能不受這四張卡影響） */
@@ -381,14 +383,72 @@ function _dashWidgetTimeoutNow() {
   for (const id of ['er-dashboard-body', 'market-outlook-body', 'news-body', 'capital-flow-body']) {
     const el = document.getElementById(id);
     if (el && el.querySelector('.adv-loading')) {
-      el.innerHTML = `<div style="padding:10px;color:var(--text3);font-size:0.8rem">
-        外部資料源未回應（不影響掃描與交易功能）
-        <button class="btn-ghost" style="font-size:0.76rem;margin-left:8px" onclick="retryDashboardWidgets()">↻ 重試</button></div>`;
+      el.innerHTML = `<div class="dash-nodata" style="padding:10px;color:var(--text3);font-size:0.8rem">
+        外部資料源未回應（不影響掃描與交易功能），載入後滿 1 分鐘仍無資料會自動重抓
+        <button class="btn-ghost" style="font-size:0.76rem;margin-left:8px" onclick="retryDashboardWidgets()">↻ 立即重試</button></div>`;
     }
   }
 }
 function _dashWidgetWatchdog() {
   setTimeout(() => { try { _dashWidgetTimeoutNow(); } catch(_e) {} }, 25000);
+}
+
+/* ── 資訊卡自動補抓（2026-12-14 使用者回報：刷新後「加密市場大方向」以下的卡常要手動按重試）──
+   先前所有失敗路徑都停在靜態畫面：25 秒逾時只換成手動重試鈕、大方向抓不到寫「暫時無法獲取」、
+   新聞抓不到寫一行錯誤、反轉卡停在「計算中」，之後沒有任何東西會再抓一次。
+   現在每次載入開始後滿 1 分鐘檢查一次：仍「無資料」的卡只重跑它自己那一條載入函式；
+   有資料就停，仍失敗就退避（1 → 2 → 5 → 之後每 10 分鐘），不會狂打外部 API。
+   「無資料」＝卡內還有 .adv-loading（載入中）或 .dash-nodata（逾時／失敗標記），
+   新聞卡另外看本輪是否曾拿到真實新聞（只有本地 AI 摘要不算）。精簡主機模式看不到這些卡 → 不補。 */
+const DASH_HEAL = { firstMs: 60e3, backoffMs: [60e3, 120e3, 300e3, 600e3] };
+const _DASH_CARDS = [['trade-env-body', 'env'], ['er-dashboard-body', 'er'], ['market-outlook-body', 'outlook'], ['news-body', 'news'], ['capital-flow-body', 'flow']];
+let _dashHealTimer = null, _dashHealN = 0, _dashHealLast = null;
+let _newsRealAt = 0;                          // 本輪最後一次拿到真實新聞的時間（0＝從未）
+const _dashInflight = { macro: 0, news: 0 };  // 正在跑的載入（開始時間），避免補抓與原本那一輪疊在一起
+function _dashCardNoData(id, key) {
+  try {
+    if (!_cardOn(key)) return false;
+    if (key === 'news' && NO_NEWS) return false;
+    const el = document.getElementById(id);
+    if (!el) return false;
+    if (el.querySelector('.adv-loading, .dash-nodata')) return true;
+    if (key === 'news' && !_newsRealAt) return true;
+    return false;
+  } catch(_e) { return false; }
+}
+function _dashNoDataCards() { return _DASH_CARDS.filter(([id, key]) => _dashCardNoData(id, key)).map(([, key]) => key); }
+function _dashHealArm(ms) {
+  try { clearTimeout(_dashHealTimer); _dashHealTimer = setTimeout(_dashHealTick, ms == null ? DASH_HEAL.firstMs : ms); } catch(_e) {}
+}
+function _dashHealTick() {
+  _dashHealTimer = null;
+  try {
+    if (AUTO_NOCARDS || hostModeOn()) return;
+    const bad = _dashNoDataCards();
+    if (!bad.length) { _dashHealN = 0; return; }
+    const now = Date.now(), busy = k => _dashInflight[k] && now - _dashInflight[k] < 45e3;
+    const n = ++_dashHealN;
+    _dashHealLast = { t: now, n, cards: bad.slice() };
+    const ph = (id, label) => { const el = document.getElementById(id); if (el && el.querySelector('.dash-nodata')) el.innerHTML = `<div class="adv-loading">${label}（自動重抓第 ${n} 次）</div>`; };
+    /* 大方向／操作環境 → 整條 loadDashboardMacro（它會接著重畫反轉卡並重抓新聞）；
+       只有新聞／資金流動缺 → 只跑 loadDashboardNews；反轉卡缺 → 重跑 BTC/ETH 反轉掃描 */
+    const needMacro = bad.includes('outlook') || bad.includes('env');
+    const needNews = !needMacro && (bad.includes('news') || bad.includes('flow'));
+    if (needMacro && !busy('macro')) {
+      ph('market-outlook-body', '重新載入市場大方向分析...');
+      loadDashboardMacro({ heal: true }).catch(e => console.warn('[dash-heal macro]', e));
+    } else if (needNews && !busy('news')) {
+      ph('capital-flow-body', '重新載入資金流動事件...');
+      loadDashboardNews().catch(e => console.warn('[dash-heal news]', e));
+    }
+    if (bad.includes('er')) {
+      ph('er-dashboard-body', '重新載入反轉分析...');
+      try { backgroundExtremeRevScan().then(() => renderErDashboardWidget()).catch(e => console.warn('[dash-heal er]', e)); } catch(_e) {}
+    }
+    if (n === 1 || n % 5 === 0) { try { _healthNote('dash-heal', `資訊卡載入後 1 分鐘仍無資料，自動重抓（第 ${n} 次）：${bad.join('、')}`); } catch(_e) {} }
+    const bo = DASH_HEAL.backoffMs;
+    _dashHealArm(bo[Math.min(n, bo.length - 1)]);
+  } catch(e) { console.warn('[dash-heal]', e); }
 }
 
 /* ── 開機軌跡＋安全模式 ────────────────────────────────────────
@@ -9083,8 +9143,8 @@ function renderErDashboardWidget() {
     if (!er) {
       const err = cache[sym]?.extremeRevErr;
       return err
-        ? `<div style="color:#f59e0b;font-size:0.82rem;padding:4px 0">📊 <b>${sym}</b> — 取得失敗：${err}（按重試再抓一次）</div>`
-        : `<div style="color:var(--text3);font-size:0.82rem;padding:4px 0">📊 <b>${sym}</b> — 反轉數據計算中…</div>`;
+        ? `<div class="dash-nodata" style="color:#f59e0b;font-size:0.82rem;padding:4px 0">📊 <b>${sym}</b> — 取得失敗：${err}（會自動重抓）</div>`
+        : `<div class="dash-nodata" style="color:var(--text3);font-size:0.82rem;padding:4px 0">📊 <b>${sym}</b> — 反轉數據計算中…</div>`;
     }
     if (!er.direction) {
       return `<div style="font-size:0.82rem;padding:4px 0;color:var(--text2)">📊 <b>${sym}</b> — 無顯著反轉訊號（頂部 ${er.topScore||0} / 底部 ${er.bottomScore||0}）</div>`;
@@ -9251,17 +9311,24 @@ function renderTradeEnvCard() {
   if (el) { try { el.innerHTML = buildTradeEnvCard(); } catch(_e) {} }
 }
 
-async function loadDashboardMacro() {
+async function loadDashboardMacro(opts) {
   if (AUTO_NOCARDS) { _cardsDisabledNote(_autoNoCards ? (_bisectText() || '連續卡死後自動停用') : '網址 nocards=1'); return; }
+  if (!(opts && opts.heal)) _dashHealArm();   // 一般載入：滿 1 分鐘檢查；補抓觸發的載入由補抓自己排下一次（退避）
+  _dashInflight.macro = Date.now();
+  try { await _loadDashboardMacroInner(); } finally { _dashInflight.macro = 0; }
+}
+async function _loadDashboardMacroInner() {
   if (_bisect && !_bisect.done) { try { const n = document.getElementById('news-body'); if (n && !_cardOn('news')) n.innerHTML = `<div style="padding:10px;color:var(--text3);font-size:0.8rem">${_bisectText()}</div>`; } catch(_e) {} }
   const el = document.getElementById('market-outlook-body');
   let fg = null, global = null;
   try {
     [fg, global] = await Promise.all([fetchFearGreed(), fetchGlobalMarket()]);
     _stepMark('大方向卡 寫入');
-    if (el) el.innerHTML = _cardOn('outlook') ? buildMarketOutlook(fg, global) : '<div style="padding:10px;color:var(--text3);font-size:0.8rem">此卡已由 ?cards= 停用</div>';
+    /* 恐慌貪婪與全球市值都沒拿到 → 照樣畫（論點多半來自掃描資料），但掛 .dash-nodata 讓 1 分鐘補抓重抓 */
+    const _miss = (!fg && !global) ? '<div class="dash-nodata" style="font-size:0.72rem;color:#f59e0b;margin-top:6px">⚠️ 恐慌貪婪指數與全球市值暫時取不到，會自動重抓</div>' : '';
+    if (el) el.innerHTML = _cardOn('outlook') ? buildMarketOutlook(fg, global) + _miss : '<div style="padding:10px;color:var(--text3);font-size:0.8rem">此卡已由 ?cards= 停用</div>';
   } catch {
-    if (el) el.innerHTML = '<div style="color:var(--text3);padding:12px;font-size:0.82rem">宏觀數據暫時無法獲取</div>';
+    if (el) el.innerHTML = '<div class="dash-nodata" style="color:var(--text3);padding:12px;font-size:0.82rem">宏觀數據暫時無法獲取，1 分鐘後自動重抓</div>';
   }
   // 各卡互相獨立：一張炸掉不准拖死另一張
   _stepMark('操作環境卡 寫入');
@@ -9403,6 +9470,10 @@ let _newsSentimentCache = [];
 const NEWS_IN_SCORING = false;   // 新聞情緒是否進入任何評分／條件：否（只在儀表板與分析頁顯示）
 
 async function loadDashboardNews() {
+  _dashInflight.news = Date.now();
+  try { await _loadDashboardNewsInner(); } finally { _dashInflight.news = 0; }
+}
+async function _loadDashboardNewsInner() {
   _stepMark('新聞元件');
   const el = document.getElementById('news-body');
   if (NO_NEWS || !_cardOn('news')) { if (el) el.innerHTML = '<div style="padding:10px;color:var(--text3);font-size:0.8rem">新聞卡已停用（網址 nonews=1／cards=）</div>'; _paintMark('資訊卡'); if (_cardOn('flow')) { const cf = document.getElementById('capital-flow-body'); if (cf) cf.innerHTML = buildCapitalFlowEventsWidget(); } return; }
@@ -9433,12 +9504,13 @@ async function loadDashboardNews() {
         };
       });
       _newsSentimentCache = processed;
+      _newsRealAt = Date.now();
       // 確認容器仍存在（用戶可能已切換頁面）
       _stepMark('新聞元件 渲染');
       const elNow = document.getElementById('news-body');
       if (elNow) elNow.innerHTML = _newsFreshnessLine(processed) + buildNewsWidget(processed);
     } else if (el) {
-      el.innerHTML = '<div style="font-size:0.78rem;color:var(--text3);padding:8px 4px">📰 新聞來源暫時取不到（同源代理／RSS／CoinGecko 皆失敗），稍後自動重試。</div>';
+      el.innerHTML = '<div class="dash-nodata" style="font-size:0.78rem;color:var(--text3);padding:8px 4px">📰 新聞來源暫時取不到（同源代理／RSS／CoinGecko 皆失敗），會自動重抓。</div>';
     }
   } catch(e) {
     console.warn('[loadDashboardNews] 真實新聞載入失敗:', e?.message);
@@ -15116,7 +15188,7 @@ const ROT_REGIME_LABEL = {
 /* ── 版本更新偵測 ────────────────────────────────────────────────
    長開分頁跑的是載入時的舊代碼，部署新版後不重新整理不會生效。
    每 30 分鐘抓一次 index.html 比對 app.js 版本參數，發現新版提示重新整理（每版只提示一次）。 */
-const APP_VERSION = '20260823n';  // 需與 index.html 的 app.js?v= 參數同步
+const APP_VERSION = '20260823o';  // 需與 index.html 的 app.js?v= 參數同步
 let _verNotified = '';
 /* 版本檢查升級為「自動更新」（2026-08）：偵測到新版先提示；頁面一轉入背景
    （切分頁/回主畫面）就自動重載套用——不打斷正在看盤的人，但保證下次
