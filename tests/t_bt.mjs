@@ -39,9 +39,10 @@ if (!gate.base.built || gate.base.softMult !== 1 || gate.base.btcD1 !== 'bull') 
 if (gate.againstD1.built || !gate.againstD1.keys.some(k => k.includes('逆 BTC 日線'))) throw new Error('逆 BTC 日線應不建：' + JSON.stringify(gate.againstD1));
 if (gate.lowAdx.built || !gate.lowAdx.keys.some(k => k.includes('4H ADX'))) throw new Error('4H ADX<20 應不建：' + JSON.stringify(gate.lowAdx));
 if (!gate.okAdx.built || gate.okAdx.h4Adx !== 27) throw new Error('4H ADX 27 應建單並記錄：' + JSON.stringify(gate.okAdx));
-if (!gate.lsAgainst.built || gate.lsAgainst.softMult !== 0.7 || !gate.lsAgainst.gates.some(g => g.includes('多空人數比反向')) || gate.lsAgainst.entryLs !== 0.8) throw new Error('多空人數比反向應 ×0.7 並記錄：' + JSON.stringify(gate.lsAgainst));
+// 2026-12-15：「多空人數比反向 ×0.7」已移除（人數比恆 >1，等於所有空單 ×0.7）→ 0.8 做多也全額，只記錄 entryLs
+if (!gate.lsAgainst.built || gate.lsAgainst.softMult !== 1 || gate.lsAgainst.gates.some(g => String(g).includes('多空人數比')) || gate.lsAgainst.entryLs !== 0.8) throw new Error('多空人數比不應再縮倉，但要記錄：' + JSON.stringify(gate.lsAgainst));
 if (!gate.lsWith.built || gate.lsWith.softMult !== 1 || gate.lsWith.entryLs !== 1.4) throw new Error('多空人數比同向應全額：' + JSON.stringify(gate.lsWith));
-console.log(`✓ 回測閘門：逆 BTC 日線 → 不建；4H ADX 15 → 不建、27 → 建單；多空比 0.8 做多 ×${gate.lsAgainst.softMult}、1.4 → ×${gate.lsWith.softMult}；紀錄含 entryLs/h4Adx/btcD1`);
+console.log(`✓ 回測閘門：逆 BTC 日線 → 不建；4H ADX 15 → 不建、27 → 建單；多空比 0.8 做多 ×${gate.lsAgainst.softMult}（反向軟門已移除）、1.4 → ×${gate.lsWith.softMult}；紀錄含 entryLs/h4Adx/btcD1`);
 
 // ══ ①b 回踩限價單停用：非突破 setup 不建單，漏斗記「回踩限價單已停用」 ══
 const pb = await p.evaluate(async (mk) => {

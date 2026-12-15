@@ -138,6 +138,7 @@ function gen4h({ look = 20, ex = { slMult: 1.5, slFloor: 0.015, tp1: 1.0, tp2: 3
   return out;
 }
 
+if (!process.env.BT9_LIB) {   // BT9_LIB=1：只當函式庫被 import（bt10 用），不跑報表
 const brk = genBrk(), ret = genRetest(), pul = genPull(), dip = genDip(), h4 = gen4h();
 console.log('══ 一般單候選模型（誠實成交）══'); head();
 for (const [rows, l] of [[brk, '① 1H 突破停損單（h1break 原型）'], [ret, '② 突破後回踩突破位限價'], [pul, '③ 順勢回踩 1H EMA20 限價'], [dip, '④ 順勢 RSI 超賣反彈（市價）'], [h4, '⑤ 4H 唐奇安突破（市價）']]) {
@@ -166,6 +167,7 @@ const byM = rows => { const m = {}; for (const r of rows) { const k = new Date(r
 console.log('');
 for (const [rows, l] of [[brk, '①'], [ret, '②'], [pul, '③'], [dip, '④'], [h4, '⑤']]) console.log(`${l} 逐月（筆/期望R）：${byM(rows)}`);
 
+}
 // ── ⑦ 線上「回測機率模型」BT_PROB_MODEL（舊成交假設訓練）＋高勝率模式門檻（p≥0.65 或 1H RSI 順向過熱）在誠實成交下還有沒有用 ──
 const W = { btcD: 0.098, adx4: 0.255, rsiAl: 0.335, rs: 0.093, ls: 0.222, vol: 0.476, brAl: -0.006 }, B0 = 0.050;
 const _a1 = {}, _q1 = {};
@@ -179,6 +181,7 @@ function probOf(r) {
   const vol = px > 0 ? Math.min(1, (_a1[r.sym][i] / px) / 0.02) : 0.5; const br = breadth(r.t); const brAl = r.isLong ? br - 0.5 : 0.5 - br;
   const f = { btcD, adx4, rsiAl, rs, ls, vol, brAl }; let z = B0; for (const k in W) z += W[k] * f[k]; return 1 / (1 + Math.exp(-z));
 }
+if (!process.env.BT9_LIB) {
 console.log('');
 console.log('══ ⑦ 高勝率模式門檻（舊模型）對「1H 突破回踩」還有沒有用 ══'); head();
 { const rows = genRetest({ off: 0, maxDist: 0.03, fly: true, ex: { ...EX, tp2: 4.0 } }).filter(r => al(r) && r.c.adx4 >= 20);
@@ -191,4 +194,5 @@ console.log('══ ⑦ 高勝率模式門檻（舊模型）對「1H 突破回�
   const qs = [...rows].sort((a, b) => a.p - b.p); const q = n => qs.slice(Math.floor(qs.length * n / 4), Math.floor(qs.length * (n + 1) / 4));
   for (let n = 0; n < 4; n++) console.log(line(q(n), `　　預測勝率第 ${n + 1} 四分位（p ${q(n)[0]?.p.toFixed(2)}～${q(n).at(-1)?.p.toFixed(2)}）`));
 }
-export { genBrk, genRetest, genPull, genDip, gen4h, line };
+}
+export { genBrk, genRetest, genPull, genDip, gen4h, line, head, probOf, al, EX, mean };

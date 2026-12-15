@@ -1080,6 +1080,7 @@ async function fetchDerivativesData(symbol) {
    使用者主機所在網路擋幣安直連，伺服器轉發又受地區與批量限制；OKX 透過 /api/okx 一直正常。
    OKX 也提供免金鑰的費率、未平倉量、多空人數比、主動買賣量，欄位對齊幣安版的回傳形狀，下游不用改。
    多空比與主動買賣量是「幣別」口徑（ccy），小幣可能沒有資料，缺的欄位給 null。 */
+const _okxTopCache = {};   // 大戶持倉多空比快取（每幣 15 分鐘）
 function _okxInst(symbol) { const ccy = String(symbol).replace('/USDT', '').replace('USDT', ''); return { ccy, inst: ccy + '-USDT-SWAP' }; }
 async function _okxDerivativesData(symbol) {
   try {
@@ -1094,6 +1095,19 @@ async function _okxDerivativesData(symbol) {
     const frV = fr && fr[0] ? parseFloat(fr[0].fundingRate) : NaN;
     const oiV = oi && oi[0] ? parseFloat(oi[0].oiCcy || oi[0].oi) : NaN;
     if (!isFinite(frV) && !isFinite(oiV)) return null;
+    /* 大戶持倉多空比（2026-12-15）：幣安被擋時 topLongRatio 一直是 null——「大戶動向」在這個網路下等於沒有資料。
+       OKX 的「前 5% 持倉帳戶多空持倉比」（以持倉量加權，比人數比更接近大戶真實部位）；變化慢，每幣 15 分鐘抓一次。 */
+    let topR = null;
+    try {
+      const c = _okxTopCache[inst];
+      if (c && Date.now() - c.at < 15 * 60e3) topR = c.v;
+      else {
+        const top = await q('rubik/stat/contracts/long-short-position-ratio-contract-top-trader', { instId: inst, period: '5m', limit: '1' });
+        const r = top && top[0] ? parseFloat(Array.isArray(top[0]) ? top[0][1] : (top[0].longShortPosRatio ?? top[0].ratio)) : NaN;
+        topR = isFinite(r) && r > 0 ? r : null;
+        _okxTopCache[inst] = { at: Date.now(), v: topR };
+      }
+    } catch(_e) {}
     // 多空人數比：[[ts, ratio]]，ratio = 多方人數／空方人數 → 換算成幣安的 longAccount／shortAccount 比例
     let lsRatio = null, longRatio = null, shortRatio = null;
     if (ls && ls[0] && isFinite(parseFloat(ls[0][1]))) { lsRatio = parseFloat(ls[0][1]); longRatio = +(lsRatio / (1 + lsRatio)).toFixed(4); shortRatio = +(1 - longRatio).toFixed(4); }
@@ -1102,7 +1116,8 @@ async function _okxDerivativesData(symbol) {
     if (tk && tk.length) { let b = 0, sl = 0; for (const row of tk.slice(0, 6)) { sl += parseFloat(row[1]) || 0; b += parseFloat(row[2]) || 0; } if (sl > 0) takerBuySell = +(b / sl).toFixed(4); }
     return {
       fundingRate: isFinite(frV) ? frV : null, openInterest: isFinite(oiV) ? oiV : 0,
-      longRatio, shortRatio, lsRatio, topLongRatio: null, topShortRatio: null, topLSRatio: null, takerBuySell, src: 'okx',
+      longRatio, shortRatio, lsRatio, takerBuySell, src: 'okx',
+      topLongRatio: topR ? +(topR / (1 + topR)).toFixed(4) : null, topShortRatio: topR ? +(1 / (1 + topR)).toFixed(4) : null, topLSRatio: topR, topSrc: topR ? 'okx-top5%-position' : null,
     };
   } catch(_e) { return null; }
 }

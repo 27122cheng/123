@@ -6,8 +6,8 @@ await p.waitForFunction(() => typeof expMatrix === 'function' && typeof buildExp
 
 // ══ ① 統一特徵抽取：一般單／快速單／實驗室三種樣本都抽得出各面向的特徵 ══
 const feat = await p.evaluate(() => {
-  const m = expFeatures({ direction: 'long', entryMode: 'stop', entryTag: 'h1break', h4Adx: 25, rsi: 55, btcD1: 'bull', entryLs: 1.3, entryFr: 0.0005, btProb: 0.7, conviction: 30, softMult: 1, planMode: 'high', trailModeAt: 'struct', kz: 'NY', regime: 'trend', entryTBias: 'bear', entryTags: ['結構-4H同向', 'OI-新錢同向', '宏觀順風', 'KillZone時段', '裸K-吞噬'], riskKeys: ['f3_adx'], convEv: { f: ['wk'], a: ['h1'] } }, 'main');
-  const s = expFeatures({ direction: 'short', mode: 'momentum', family: 'trend', kzQuality: 'high', oiState: 'favorable', mtfAlign: 2, slDistAtr: 0.8, volRatio: 1.7, slHuntAvoid: true, slHasOuter: false, slWidened: false, btcD1: 'bull', btcH4: 'bear', h1BrkDir: 'bear', entryLs: 0.8, entryFr: -0.0004 }, 'scalp');
+  const m = expFeatures({ direction: 'long', entryMode: 'stop', entryTag: 'h1break', h4Adx: 25, rsi: 55, btcD1: 'bull', entryLs: 1.3, entryLsRel: 1.3, entryFr: 0.0005, btProb: 0.7, conviction: 30, softMult: 1, planMode: 'high', trailModeAt: 'struct', kz: 'NY', regime: 'trend', entryTBias: 'bear', entryTags: ['結構-4H同向', 'OI-新錢同向', '宏觀順風', 'KillZone時段', '裸K-吞噬'], riskKeys: ['f3_adx'], convEv: { f: ['wk'], a: ['h1'] } }, 'main');
+  const s = expFeatures({ direction: 'short', mode: 'momentum', family: 'trend', kzQuality: 'high', oiState: 'favorable', mtfAlign: 2, slDistAtr: 0.8, volRatio: 1.7, slHuntAvoid: true, slHasOuter: false, slWidened: false, btcD1: 'bull', btcH4: 'bear', h1BrkDir: 'bear', entryLs: 0.8, entryLsRel: 0.8, entryFr: -0.0004 }, 'scalp');
   const l = expFeatures({ direction: 'long', tags: ['ICT-FVG', '巨鯨同向', '市場-趨勢順向'], riskKeys: ['f1_conf'] }, 'lab');
   const dims = arr => [...new Set(arr.map(f => f.d))].sort().join(',');
   return { mN: m.length, mDims: dims(m), mKeys: m.map(f => f.k), sN: s.length, sDims: dims(s), sKeys: s.map(f => f.k), lN: l.length, lDims: dims(l) };

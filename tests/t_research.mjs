@@ -104,7 +104,7 @@ const r9 = await p.evaluate(() => {
   return { f, feats, sfeats, ids, line, grp: _RS_GROUPS.main.some(g => g.t === '訂單流') && _RS_GROUPS.scalp.some(g => g.t === '訂單流'), dim: EXP_DIM_LABEL.flow };
 });
 if (!r9.f || r9.f.delta !== 'aligned' || r9.f.ob !== 'aligned' || r9.f.wall !== 'ahead' || r9.f.whale !== 'against' || r9.f.cvd !== 'aligned' || r9.f.vwap !== 'ctrl' || r9.f.liq !== 'opp') throw new Error('⑨ 快照錯誤：' + JSON.stringify(r9.f));
-if (!r9.feats.includes('flow:delta:aligned') || !r9.feats.includes('flow:ob:aligned') || !r9.feats.includes('flow:liq:opp') || !r9.sfeats.includes('flow:delta:against') || !r9.sfeats.includes('flow:ob:against') || r9.ids.length !== 6 || !r9.line.includes('訂單流') || !r9.grp || r9.dim !== '訂單流') throw new Error('⑨ 特徵／登錄錯誤：' + JSON.stringify(r9));
+if (!r9.feats.includes('flow:delta:aligned') || !r9.feats.includes('flow:ob:aligned') || !r9.feats.includes('flow:liq:opp') || !r9.sfeats.includes('flow:delta:against') || !r9.sfeats.includes('flow:ob:against') || r9.ids.length !== 7 || !r9.line.includes('訂單流') || !r9.grp || r9.dim !== '訂單流') throw new Error('⑨ 特徵／登錄錯誤：' + JSON.stringify(r9));
 console.log(`✓ ⑨ 訂單流：快照 ${Object.keys(r9.f).length} 欄、一般單特徵 ${r9.feats.length}、快速單（反向）${r9.sfeats.length}、登錄 ${r9.ids.length} 條；訊息「${r9.line.trim().slice(0, 60)}…」`);
 
 // 還原

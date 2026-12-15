@@ -19,6 +19,7 @@ const ALLOW_PATHS = new Set([
   'rubik/stat/contracts/long-short-account-ratio',
   'rubik/stat/taker-volume',
   'rubik/stat/contracts/open-interest-volume',
+  'rubik/stat/contracts/long-short-position-ratio-contract-top-trader',   // 大戶（前 5% 持倉）多空持倉比（2026-12-15）
 ]);
 
 module.exports = async (req, res) => {

@@ -15218,7 +15218,7 @@ const ROT_REGIME_LABEL = {
 /* ── 版本更新偵測 ────────────────────────────────────────────────
    長開分頁跑的是載入時的舊代碼，部署新版後不重新整理不會生效。
    每 30 分鐘抓一次 index.html 比對 app.js 版本參數，發現新版提示重新整理（每版只提示一次）。 */
-const APP_VERSION = '20260823q';  // 需與 index.html 的 app.js?v= 參數同步
+const APP_VERSION = '20260823r';  // 需與 index.html 的 app.js?v= 參數同步
 let _verNotified = '';
 /* 版本檢查升級為「自動更新」（2026-08）：偵測到新版先提示；頁面一轉入背景
    （切分頁/回主畫面）就自動重載套用——不打斷正在看盤的人，但保證下次
@@ -15408,6 +15408,36 @@ function fundLine(fd) {
   const top = fd.ev.filter(e => e.pts !== 0).sort((a, b) => Math.abs(b.pts) - Math.abs(a.pts)).slice(0, 4).map(e => e.txt);
   return `🏛 基本面：${_FUND_ZH[fd.label]}（${fd.score > 0 ? '+' : ''}${fd.score}）${top.length ? '：' + top.join('、') : '：資料不足'}\n`;
 }
+/* ── 多空人數比改「相對全市場」（2026-12-15，backtest/bt10.mjs）────────────────────────────
+   OKX／幣安的「帳戶多空人數比」幾乎永遠 >1（散戶天生偏多）：30 天 19 幣沒有任何一小時 <1，中位數 1.5～3.2。
+   舊規則用「>1／<1」判斷同向或反向，等於「做多＝同向、做空＝反向」——量到的是多空方向本身，不是籌碼。
+   當初「同向 +0.36R、反向 −0.10R」的證據是 9 月多頭＋舊成交假設下的多單 vs 空單。
+   改法：本幣人數比 ÷ 這輪掃描全部幣的中位數。>1.15＝散戶比平常更偏多、<0.87＝比平常更偏空。
+   「aligned」＝散戶相對擁擠在我方（做多遇偏多、做空遇偏空），「against」＝擁擠在對手方。
+   bt10 30 天：擁擠在對手方 +0.09R（110 筆）、在我方 −0.08R（89 筆）——樣本小，只記錄、交給實驗層驗證，不設門檻。 */
+const LS_REL = { hi: 1.15, lo: 0.87, minCoins: 8 };
+const _derivMedCache = {};
+/* 這輪掃描全部幣某個衍生品欄位的中位數（lsRatio＝散戶人數比、topLSRatio＝大戶持倉比）；同一份清單 60 秒內共用 */
+function derivMarketMedian(field, list) {
+  const src = Array.isArray(list) && list.length ? list : ((typeof state !== 'undefined' && Array.isArray(state.data)) ? state.data : []);
+  const c = _derivMedCache[field];
+  if (c && c.src === src && Date.now() - c.at < 60e3) return c.v;
+  const v = src.map(x => parseFloat(x && x.derivData && x.derivData[field])).filter(x => x > 0).sort((a, b) => a - b);
+  _derivMedCache[field] = { src, at: Date.now(), v: v.length >= LS_REL.minCoins ? v[Math.floor(v.length / 2)] : null };
+  return _derivMedCache[field].v;
+}
+function lsMarketMedian(list) { return derivMarketMedian('lsRatio', list); }
+function derivRelOf(coin, field, list) {
+  const x = parseFloat(coin && coin.derivData && coin.derivData[field]), m = derivMarketMedian(field, list);
+  return x > 0 && m > 0 ? +(x / m).toFixed(3) : null;
+}
+function lsRelOf(coin, list) { return derivRelOf(coin, 'lsRatio', list); }
+function lsRelAlign(rel, dir) {
+  const r = parseFloat(rel); if (!(r > 0)) return null;
+  if (r > LS_REL.hi) return dir === 'short' ? 'against' : 'aligned';
+  if (r < LS_REL.lo) return dir === 'short' ? 'aligned' : 'against';
+  return 'neutral';
+}
 /* 建單紀錄用的小物件；al＝方向對齊（做多遇強＝順向、做多遇弱＝逆向） */
 function fundSnapshot(symbol, isLong) {
   const fd = fundFor(symbol); if (!fd) return null;
@@ -15460,6 +15490,8 @@ function flowSnapshot(coin, isLong) {
       o.wall = isLong ? (ob.askWall ? 'ahead' : ob.bidWall ? 'behind' : 'none') : (ob.bidWall ? 'ahead' : ob.askWall ? 'behind' : 'none');
     }
     if (coin.whaleData && coin.whaleData.bias) o.whale = al(coin.whaleData.bias);
+    // 大戶持倉多空比（2026-12-15）：相對全市場中位數，與散戶人數比同一套口徑（絕對值同樣可能有結構偏向）
+    try { const tr = derivRelOf(coin, 'topLSRatio'); const ta = lsRelAlign(tr, dir); if (ta) { o.top = ta; o.topRel = tr; } } catch(_e) {}
     if (coin.cvdTrend) o.cvd = al(coin.cvdTrend);
     try {
       const ls = liqStats(coin.symbol);
@@ -15476,6 +15508,7 @@ function flowLine(f, isLong) {
   if (f.cvd) parts.push(`CVD ${_FLOW_ZH[f.cvd]}`);
   if (f.ob) parts.push(`掛單失衡 ${f.obImb > 0 ? '+' : ''}${f.obImb}（${f.ob === 'aligned' ? '順向厚' : f.ob === 'against' ? '逆向厚' : '均衡'}${f.wall === 'ahead' ? '，前方有牆' : ''}）`);
   if (f.whale) parts.push(`鯨魚 ${_FLOW_ZH[f.whale]}`);
+  if (f.top && f.top !== 'neutral') parts.push(`大戶持倉相對${f.top === 'aligned' ? '偏向我方' : '偏向對手'}（×${f.topRel}）`);
   if (f.vwap) parts.push(`VWAP ${f.vwap === 'ext' ? '過度延伸 ' + f.vwapDev + '%' : f.vwap === 'ctrl' ? '順向掌控' : '逆向側'}`);
   if (f.liq && f.liq !== 'neutral') parts.push(`30 分清算 ${f.liq === 'opp' ? '對手方被清 $' + f.liqUsd + 'k（' + (isLong ? '軋空' : '殺多') + '成分，追高／追空小心）' : '同方向被清 $' + f.liqUsd + 'k（殺完常見反轉）'}`);
   return parts.length ? `📊 訂單流：${parts.join('・')}\n` : '';
@@ -15489,6 +15522,7 @@ function _expFlowFeats(t, add) {
   if (f.ob) add('flow', 'ob:' + f.ob, '掛單失衡' + (f.ob === 'aligned' ? '順向厚' : f.ob === 'against' ? '逆向厚' : '均衡'));
   if (f.wall && f.wall !== 'none') add('flow', 'wall:' + f.wall, f.wall === 'ahead' ? '前方有掛單牆' : '後方有掛單牆');
   if (f.whale) add('flow', 'whale:' + f.whale, '鯨魚' + _FLOW_ZH[f.whale]);
+  if (f.top) add('flow', 'top:' + f.top, f.top === 'aligned' ? '大戶持倉相對偏向我方' : f.top === 'against' ? '大戶持倉相對偏向對手' : '大戶持倉與市場相近');
   if (f.vwap) add('flow', 'vwap:' + f.vwap, f.vwap === 'ext' ? 'VWAP 過度延伸' : f.vwap === 'ctrl' ? 'VWAP 順向掌控' : 'VWAP 逆向側');
   if (f.liq) add('flow', 'liq:' + f.liq, f.liq === 'opp' ? '對手方清算中（軋空／殺多）' : f.liq === 'same' ? '同方向清算中' : '清算中性');
 }
@@ -16523,7 +16557,7 @@ async function recordSignalsFromScan(data) {
     /* ── 回測驗證閘門（2026-10-02，OKX 永續 20 幣 45 天，1,971 筆 15m 突破單，真實成交模型）──
        ③ 逆 BTC 日線：期望 −0.01R（樣本外 −0.13R）vs 順向 +0.31R → 硬擋。
        ④ 4H ADX <20：期望 +0.02R（563 筆）vs ≥20 +0.25R → 硬擋。
-       ⑤ 多空人數比反向（做多時散戶淨空 <1／做空時 >1）：−0.10R（樣本外 −0.15R）
+       ⑤（2026-12-15 已移除，見 LS_REL）舊：多空人數比反向（做多時散戶淨空 <1／做空時 >1）：−0.10R（樣本外 −0.15R）
           vs 同向擁擠 +0.36R——與「反向指標」直覺相反，突破靠的是跟風。只有 30 天
           籌碼資料，先軟門 ×0.7，並把 entryLs 記進紀錄讓記分卡繼續驗證。 */
     let _edgeProbe = null;   // 優勢組合探路（2026-11-09）：ADX<20 這道門回測期望 ≈0，若候選符合已證實的優勢組合（n≥50），以半倉放行並標記，讓資料說話
@@ -16536,8 +16570,7 @@ async function recordSignalsFromScan(data) {
         if (_edgeProbe) _soft(`優勢組合探路：${_edgeProbe.l}（${_edgeProbe.n} 筆 ${Math.round(_edgeProbe.wr * 100)}%）放行 ADX ${_a4.toFixed(0)}<20`, 0.5);
         else if (_no(`4H ADX ${_a4.toFixed(0)} <20 無趨勢（回測：期望 +0.02R）`)) continue;
       }
-      const _ls = parseFloat(coin.derivData?.lsRatio);
-      if (isFinite(_ls) && _ls > 0 && (isLong ? _ls < 1 : _ls > 1)) _soft(`多空人數比反向（${_ls.toFixed(2)}）`, 0.7);
+      // 2026-12-15 移除「多空人數比反向 ×0.7」：人數比永遠 >1，這條等於「所有空單 ×0.7」（見 LS_REL 說明）
       // 實驗整合層：已證實為劣勢且設定開啟自動套用的一般單特徵 → 軟門（只用建單當下已知欄位，零請求）
       try {
         const _em = expMainSoft(expFeatures({ direction, entryLs: coin.derivData?.lsRatio, entryFr: coin.derivData?.fundingRate, btcD1: (typeof _btcD1Dir !== 'undefined') ? _btcD1Dir : null, h4Adx: coin.h4Adx, rsi: coin.h1Rsi, entryTBias: (typeof tBias !== 'undefined') ? tBias : null, entryMode: setup.entryMode, entryTag: setup.entryTag, btProb: setup.btProb, regime: currentRegimeKey() || null, flow: flowSnapshot(coin, isLong), fund: fundSnapshot(coin.symbol, isLong) }, 'main').map(f => f.k));
@@ -17337,6 +17370,7 @@ async function recordSignalsFromScan(data) {
       // 掛三天成本可吃掉 0.1~0.3R——不記就永遠算不出這筆帳
       entryFr: (() => { try { const f = coin.derivData?.fundingRate; return isFinite(f) ? f : null; } catch(_e) { return null; } })(),
       entryLs: (() => { try { const l = parseFloat(coin.derivData?.lsRatio); return isFinite(l) ? l : null; } catch(_e) { return null; } })(),   // 多空人數比快照（回測因子驗證用）
+      entryLsRel: (() => { try { return lsRelOf(coin, data); } catch(_e) { return null; } })(),   // 2026-12-15：相對全市場中位數（實驗層用這個，不用絕對值）
       h4Adx:   (() => { const a = parseFloat(coin.h4Adx); return isFinite(a) ? a : null; })(),
       btcD1:   (typeof _btcD1Dir !== 'undefined') ? _btcD1Dir : null,   // 建單當下 BTC 日線方向
       btProb:  isFinite(parseFloat(setup.btProb)) ? parseFloat(setup.btProb) : null,   // 回測機率模型預測勝率（校準對照用）
@@ -24073,7 +24107,7 @@ const LEARN_KEEP_FIELDS = [
   'entryTBias', 'entryWBias',                // 建單當下的大盤預測（監控可比性補償用）
   'probeTag',                                // 探路單標記（封鎖決策的驗證樣本，封存剝掉＝驗證斷糧）
   'entryFr', 'fundingR',                     // 費率快照與估算成本（長持倉期望值被高估的量測）
-  'entryLs', 'h4Adx', 'btcD1', 'btProb', 'btProbC', 'flow', 'checklist', 'fund',   // 2026-10 回測因子快照（多空人數比／4H ADX／BTC 日線／模型預測勝率），供記分卡持續驗證
+  'entryLs', 'entryLsRel', 'h4Adx', 'btcD1', 'btProb', 'btProbC', 'flow', 'checklist', 'fund',   // 2026-10 回測因子快照（多空人數比／4H ADX／BTC 日線／模型預測勝率），供記分卡持續驗證
   'tp1FracPlan', 'tp1LockRPlan', 'trailGiveRPlan',   // 突破單專用出場計畫（止盈一減倉比例／鎖利 R／追蹤回吐 R），封存剝掉＝重放算錯
   'slMovedAt',                               // 上次實際移動止損的時間（移動止損「值得移」門檻用）
   'convEv',                                  // 證據支持/反對清單（確信度權重校準的原料，封存剝掉＝校準斷糧）
@@ -26763,7 +26797,10 @@ function btWinProb(coin, isLong) {
     const a4 = parseFloat(coin.h4Adx); const adx4 = Math.min(60, isFinite(a4) ? a4 : 20) / 60;
     const r1 = parseFloat(coin.h1Rsi); const rsiAl = isFinite(r1) ? ((isLong ? r1 : 100 - r1) - 50) / 50 : 0;
     const rsv = (typeof _rsRank !== 'undefined') ? parseFloat(_rsRank[coin.symbol]) : NaN; const rs = isFinite(rsv) ? ((isLong ? rsv : 100 - rsv) - 50) / 50 : 0;
-    const lsr = parseFloat(coin.derivData?.lsRatio); const ls = isFinite(lsr) && lsr > 0 ? Math.max(-1, Math.min(1, isLong ? lsr - 1 : 1 - lsr)) : 0;
+    /* 2026-12-15：ls 因子改用「相對全市場中位數」的 log 值（×2，典型 ±0.25 → ±0.5）。舊式 isLong ? lsr−1 : 1−lsr 在人數比恆 >1 時
+       等於「多單 +0.22 logit、空單 −0.22」——模型偷偷偏多。177 天誠實成交回測裡這個因子只有最後 30 天有值，分層的 +0.12R 證據基本上是 ls≈0 下得到的。 */
+    const lsRel = (() => { try { return lsRelOf(coin); } catch(_e) { return null; } })();
+    const ls = lsRel > 0 ? Math.max(-1, Math.min(1, (isLong ? 1 : -1) * Math.log(lsRel) * 2)) : 0;
     const atrV = parseFloat(coin.atr); const vol = (price > 0 && isFinite(atrV)) ? Math.min(1, (atrV / price) / 0.02) : 0.5;
     const br = (typeof _marketBreadth !== 'undefined') ? _marketBreadth : 0.5; const brAl = isLong ? br - 0.5 : 0.5 - br;
     const f = { btcD, adx4, rsiAl, rs, ls, vol, brAl };
@@ -30044,13 +30081,14 @@ function buildScalpSetup(coin, isLong, family = 'trend') {
   const _xBtcH4 = (typeof _btcH4Dir !== 'undefined') ? _btcH4Dir : null;
   const _xH1 = coin.h1Brk && coin.h1Brk.dir && !coin.h1Brk.crossed ? coin.h1Brk.dir : null;
   const _xLs = parseFloat(coin.derivData?.lsRatio), _xFr = parseFloat(coin.derivData?.fundingRate);
+  const _xLsRel = (() => { try { return lsRelOf(coin); } catch(_e) { return null; } })();   // 2026-12-15：相對全市場的多空人數比
   try {
-    const _xKeys = (() => { try { return new Set(expFeatures({ direction: _xDir, mode, family, btcD1: _xBtcD1, btcH4: _xBtcH4, h1BrkDir: _xH1, entryLs: isFinite(_xLs) ? _xLs : null, entryFr: isFinite(_xFr) ? _xFr : null, slHasOuter: _outerLv != null, slHuntAvoid: _huntAvoided, slDistAtr: (typeof _slDistAtr !== 'undefined') ? _slDistAtr : null, volRatio: +(curVol / avgVol).toFixed(2), oiState, mtfAlign: _mtf.n, kzQuality: (() => { try { return computeKillZone()?.quality || ''; } catch(_e) { return ''; } })(), regime: currentRegimeKey() || null, flow: flowSnapshot(coin, isLong), fund: fundSnapshot(coin.symbol, isLong) }, 'scalp').map(f => f.k)); } catch(_e) { return null; } })();
-    const _xb = expScalpBlock({ btcD1: _xBtcD1 ? _expAligned(_xDir, _xBtcD1) : 'neutral', h1brk: _xH1 ? _expAligned(_xDir, _xH1) : 'neutral', ls: isFinite(_xLs) ? (_xLs > 1 ? (isLong ? 'aligned' : 'against') : _xLs < 1 ? (isLong ? 'against' : 'aligned') : 'neutral') : 'neutral', outer: _outerLv != null }, _xKeys);
+    const _xKeys = (() => { try { return new Set(expFeatures({ direction: _xDir, mode, family, btcD1: _xBtcD1, btcH4: _xBtcH4, h1BrkDir: _xH1, entryLs: isFinite(_xLs) ? _xLs : null, entryLsRel: _xLsRel, entryFr: isFinite(_xFr) ? _xFr : null, slHasOuter: _outerLv != null, slHuntAvoid: _huntAvoided, slDistAtr: (typeof _slDistAtr !== 'undefined') ? _slDistAtr : null, volRatio: +(curVol / avgVol).toFixed(2), oiState, mtfAlign: _mtf.n, kzQuality: (() => { try { return computeKillZone()?.quality || ''; } catch(_e) { return ''; } })(), regime: currentRegimeKey() || null, flow: flowSnapshot(coin, isLong), fund: fundSnapshot(coin.symbol, isLong) }, 'scalp').map(f => f.k)); } catch(_e) { return null; } })();
+    const _xb = expScalpBlock({ btcD1: _xBtcD1 ? _expAligned(_xDir, _xBtcD1) : 'neutral', h1brk: _xH1 ? _expAligned(_xDir, _xH1) : 'neutral', ls: lsRelAlign(_xLsRel, _xDir) || 'neutral', outer: _outerLv != null }, _xKeys);
     if (_xb) return _sr(_xb);
   } catch(_e) {}
   return { entry, sl: slRaw, tp1, tp2, atr, risk, adx, rsi, mode, family,
-           btcD1: _xBtcD1, btcH4: _xBtcH4, h1BrkDir: _xH1, entryLs: isFinite(_xLs) ? _xLs : null, entryFr: isFinite(_xFr) ? _xFr : null,
+           btcD1: _xBtcD1, btcH4: _xBtcH4, h1BrkDir: _xH1, entryLs: isFinite(_xLs) ? _xLs : null, entryLsRel: _xLsRel, entryFr: isFinite(_xFr) ? _xFr : null,
            macd: parseFloat(coin.macdHist) || 0,
            breakLevel: level, breakExtent: +(Math.max(0, extent) * 100).toFixed(2),
            volRatio: +(curVol / avgVol).toFixed(2), oiState,
@@ -30503,7 +30541,7 @@ async function recordScalpSignals(data) {
         atrAtEntry: setup.atr, slMult: setup.slMult, slMultSrc: setup.slMultSrc,
         slMultWhy: setup.slMultWhy, levelGapAtr: setup.levelGapAtr, slDistAtr: setup.slDistAtr,
         slHuntAvoid: setup.slHuntAvoid || false,   // 掃損位迴避是否觸發（實測值不值得由統計回答）
-        slHasOuter: setup.slHasOuter ?? null, btcD1: setup.btcD1 || null, btcH4: setup.btcH4 || null, h1BrkDir: setup.h1BrkDir || null, entryLs: setup.entryLs ?? null, entryFr: setup.entryFr ?? null,   // 實驗整合層：快速單與一般單共用的切分欄位
+        slHasOuter: setup.slHasOuter ?? null, btcD1: setup.btcD1 || null, btcH4: setup.btcH4 || null, h1BrkDir: setup.h1BrkDir || null, entryLs: setup.entryLs ?? null, entryLsRel: setup.entryLsRel ?? null, entryFr: setup.entryFr ?? null,   // 實驗整合層：快速單與一般單共用的切分欄位
         maeAtr: 0, mfeAtr: 0,     // 最大不利／有利偏移（ATR 單位），持倉期間即時更新
         breakLevel: setup.breakLevel, breakExtent: setup.breakExtent,
         volRatio: setup.volRatio, oiState: setup.oiState,
@@ -35518,8 +35556,8 @@ function expFeatures(t, kind) {
       const adxB = _expBucket(t.h4Adx, [20, 30], ['4H ADX<20', '4H ADX 20–30', '4H ADX≥30']); if (adxB) add('tech', 'adx:' + adxB, adxB);
       const rsiB = _expBucket(t.rsi, [40, 60], ['RSI<40', 'RSI 40–60', 'RSI>60']); if (rsiB) add('tech', 'rsi:' + rsiB, rsiB);
       const btc = t.btcD1 ? _expAligned(dir, t.btcD1) : 'neutral'; add('macro', 'btcD1:' + btc, 'BTC 日線' + _EXP_ALIGN_ZH[btc]);
-      if (isFinite(parseFloat(t.entryLs))) { const ls = parseFloat(t.entryLs); const a = ls > 1 ? (dir === 'long' ? 'aligned' : 'against') : ls < 1 ? (dir === 'short' ? 'aligned' : 'against') : 'neutral'; add('chips', 'ls:' + a, '多空比' + _EXP_ALIGN_ZH[a]); }
-      if (isFinite(parseFloat(t.entryFr))) { const fr = parseFloat(t.entryFr); const a = Math.abs(fr) < 0.0002 ? 'neutral' : (fr > 0) === (dir === 'long') ? 'crowded' : 'contra'; add('chips', 'fr:' + a, a === 'crowded' ? '費率同向擁擠' : a === 'contra' ? '費率反向（軋空／殺多機會）' : '費率中性'); }
+      { const a = lsRelAlign(t.entryLsRel, dir); if (a) add('chips', 'ls:' + a, a === 'aligned' ? '散戶相對擁擠在我方' : a === 'against' ? '散戶相對擁擠在對手方' : '多空比與市場相近'); }   // 2026-12-15：相對全市場（舊絕對值＝多空方向本身，已停用）
+      if (isFinite(parseFloat(t.entryFr))) { const fr = parseFloat(t.entryFr); const d = (dir === 'long' ? 1 : -1) * fr; const a = d > 0.0001 ? 'crowded' : d > 0 ? 'pay' : 'recv'; add('chips', 'fr:' + a, a === 'crowded' ? '我方付費 >0.01%／8h（同向擁擠）' : a === 'pay' ? '我方付費 ≤0.01%' : '我方收費（對手擁擠）'); }   // 2026-12-15：舊版 |費率|<0.02% 一律中性，常態費率 0.01% 全被歸中性、量不出東西
       const pB = _expBucket(t.btProb, [0.55, 0.65], ['預測勝率<55%', '預測勝率 55–65%', '預測勝率≥65%']); if (pB) add('model', 'btp:' + pB, pB);
       const cB = _expBucket(t.conviction, [0, 25], ['確信度<0', '確信度 0–25', '確信度≥25']); if (cB) add('model', 'conv:' + cB, cB);
       if (isFinite(parseFloat(t.softMult))) add('model', 'soft:' + (parseFloat(t.softMult) < 1 ? 'reduced' : 'full'), parseFloat(t.softMult) < 1 ? '軟門縮倉' : '全額部位');
@@ -35547,8 +35585,8 @@ function expFeatures(t, kind) {
       if (t.btcD1) { const a = _expAligned(dir, t.btcD1); add('macro', 'btcD1:' + a, 'BTC 日線' + _EXP_ALIGN_ZH[a]); }
       if (t.btcH4) { const a = _expAligned(dir, t.btcH4); add('macro', 'btcH4:' + a, 'BTC 4H' + _EXP_ALIGN_ZH[a]); }
       if (t.h1BrkDir) { const a = _expAligned(dir, t.h1BrkDir); add('tech', 'h1brk:' + a, '1H 突破方向' + _EXP_ALIGN_ZH[a]); }
-      if (isFinite(parseFloat(t.entryLs))) { const ls = parseFloat(t.entryLs); const a = ls > 1 ? (dir === 'long' ? 'aligned' : 'against') : ls < 1 ? (dir === 'short' ? 'aligned' : 'against') : 'neutral'; add('chips', 'ls:' + a, '多空比' + _EXP_ALIGN_ZH[a]); }
-      if (isFinite(parseFloat(t.entryFr))) { const fr = parseFloat(t.entryFr); const a = Math.abs(fr) < 0.0002 ? 'neutral' : (fr > 0) === (dir === 'long') ? 'crowded' : 'contra'; add('chips', 'fr:' + a, a === 'crowded' ? '費率同向擁擠' : a === 'contra' ? '費率反向' : '費率中性'); }
+      { const a = lsRelAlign(t.entryLsRel, dir); if (a) add('chips', 'ls:' + a, a === 'aligned' ? '散戶相對擁擠在我方' : a === 'against' ? '散戶相對擁擠在對手方' : '多空比與市場相近'); }   // 2026-12-15：相對全市場（舊絕對值＝多空方向本身，已停用）
+      if (isFinite(parseFloat(t.entryFr))) { const fr = parseFloat(t.entryFr); const d = (dir === 'long' ? 1 : -1) * fr; const a = d > 0.0001 ? 'crowded' : d > 0 ? 'pay' : 'recv'; add('chips', 'fr:' + a, a === 'crowded' ? '我方付費 >0.01%／8h（同向擁擠）' : a === 'pay' ? '我方付費 ≤0.01%' : '我方收費（對手擁擠）'); }   // 2026-12-15：舊版 |費率|<0.02% 一律中性，常態費率 0.01% 全被歸中性、量不出東西
       for (const k of (t.riskKeys || [])) add('risk', 'rk:' + k, (typeof RISK_KEY_LABELS !== 'undefined' && RISK_KEY_LABELS[k]) || k);
       _expFlowFeats(t, add); _expFundFeats(t, add);
     } else {   // lab
@@ -35601,16 +35639,18 @@ function expMatrix(kind, force) {
    apply：'scalpReject'＝證實為劣勢且自動套用開啟時快速單直接攔截；'mainSoft'＝一般單軟門 ×0.7。 */
 const EXP_REGISTRY = [
   { id: 'm_btcd1_against', scope: 'main',  key: 'macro:btcD1:against', name: '一般單逆 BTC 日線', why: '回測 −0.01R vs 順向 +0.31R（已設硬門，這裡持續驗證）', expect: 'drag' },
-  { id: 'm_ls_against',    scope: 'main',  key: 'chips:ls:against',    name: '一般單多空比反向',   why: '回測同向 +0.36R、反向 −0.10R（軟門 ×0.7 已上線，這裡持續驗證）', expect: 'drag' },
+  { id: 'm_ls_aligned',    scope: 'main',  key: 'chips:ls:aligned',    name: '一般單散戶相對擁擠在我方', why: '人數比改相對全市場（12/15）；bt10 30 天：擁擠在我方 −0.08R、在對手方 +0.09R（樣本小，持續驗證）', expect: 'drag' },
+  { id: 'm_fr_recv',       scope: 'main',  key: 'chips:fr:recv',       name: '一般單我方收資金費', why: 'bt10 98 天：空單收費 +0.27R（429 筆，三段皆正）、多單收費 −0.12R（48 筆）——方向相依，交給組合研究', expect: 'edge' },
   { id: 'm_fr_crowded',    scope: 'main',  key: 'chips:fr:crowded',    name: '一般單費率同向擁擠', why: '做多在正費率擁擠環境是否更差（未上線，證實後才套用）', expect: 'drag', apply: 'mainSoft' },
   { id: 'm_tbias_against', scope: 'main',  key: 'macro:tbias:against', name: '一般單逆今日大盤預測', why: 'AI 大盤預測是否真的有邊際（未上線，證實後才套用）', expect: 'drag', apply: 'mainSoft' },
   { id: 'm_adx_low',       scope: 'main',  key: 'tech:adx:4H ADX<20',  name: '一般單 4H ADX<20',   why: '回測期望值≈0（已設硬門）', expect: 'drag' },
-  { id: 'm_stop_entry',    scope: 'main',  key: 'model:entry:stop',    name: '一般單停損掛單進場', why: '回測 +0.19R vs 限價 −0.29R', expect: 'edge' },
+  { id: 'm_stop_entry',    scope: 'main',  key: 'model:entry:stop',    name: '一般單停損掛單進場', why: '舊回測 +0.19R 是成交假設造成的；誠實成交 −0.08R（12/14 起停用追價，舊紀錄仍可驗證）', expect: 'drag' },
+  { id: 'm_h1retest',      scope: 'main',  key: 'tech:tag:h1retest',   name: '一般單 1H 突破回踩', why: 'bt9 誠實成交 177 天 +0.08R、閘門後 +0.12R（12/14 上線），實倉驗證', expect: 'edge' },
   { id: 'm_btp_high',      scope: 'main',  key: 'model:btp:預測勝率≥65%', name: '一般單預測勝率≥65%', why: '高勝率模式的門檻是否真的分得出高低', expect: 'edge' },
   { id: 'm_trail_struct',  scope: 'main',  key: 'model:trail:struct',  name: '一般單結構錨定追蹤', why: '回測每筆少 0.04～0.10R，使用者選擇保留；實盤驗證', expect: 'drag' },
   { id: 's_btcd1_against', scope: 'scalp', key: 'macro:btcD1:against', name: '快速單逆 BTC 日線',   why: '一般單證實的邊際借給快速單（回測 5m 動能逆向 −0.20R）', expect: 'drag', apply: 'scalpReject' },
   { id: 's_h1brk_against', scope: 'scalp', key: 'tech:h1brk:against',  name: '快速單逆 1H 突破方向', why: '1H 突破是最穩的一般單策略；快速單逆著它做是否更差', expect: 'drag', apply: 'scalpReject' },
-  { id: 's_ls_against',    scope: 'scalp', key: 'chips:ls:against',    name: '快速單多空比反向',   why: '一般單 +0.36R／−0.10R 的差距在 5m 是否成立', expect: 'drag', apply: 'scalpReject' },
+  { id: 's_ls_aligned',    scope: 'scalp', key: 'chips:ls:aligned',    name: '快速單散戶相對擁擠在我方', why: '一般單的相對擁擠假設在 5m 是否成立', expect: 'drag', apply: 'scalpReject' },
   { id: 's_outer_none',    scope: 'scalp', key: 'pattern:outer:n',     name: '快速單止損外側無結構', why: '止損懸在真空中是否更常被掃', expect: 'drag', apply: 'scalpReject' },
   { id: 's_hunt',          scope: 'scalp', key: 'model:hunt:y',        name: '快速單掃損迴避觸發', why: '推遠 0.35ATR 是否值得', expect: 'edge' },
   { id: 's_vol_high',      scope: 'scalp', key: 'tech:vol:量比≥1.5',   name: '快速單放量進場',     why: '量比是否分得出勝率', expect: 'edge' },
@@ -35618,6 +35658,7 @@ const EXP_REGISTRY = [
   { id: 'm_flow_delta_against', scope: 'main',  key: 'flow:delta:against', name: '一般單逆足跡 Delta',   why: '主動買賣淨量與方向相反時，突破是否更常失敗', expect: 'drag' },
   { id: 'm_flow_ob_aligned',    scope: 'main',  key: 'flow:ob:aligned',    name: '一般單掛單順向厚',     why: '訂單簿前 20 檔同向較厚（失衡 >0.15）是否推高勝率', expect: 'edge' },
   { id: 'm_flow_div',           scope: 'main',  key: 'flow:div:y',         name: '一般單價量背離',       why: '價格創高但 Delta 轉弱時進場是否更差', expect: 'drag' },
+  { id: 'm_flow_top_aligned',   scope: 'main',  key: 'flow:top:aligned',   name: '一般單大戶持倉相對同向', why: '大戶（前 5% 持倉）多空持倉比高於全市場中位數 ×1.15 且與方向一致時是否更好（12/15 起記錄）', expect: 'edge' },
   { id: 'm_flow_liq_opp',       scope: 'main',  key: 'flow:liq:opp',       name: '一般單追軋空／殺多',   why: '對手方正被清算時順勢進場，是追到尾段還是吃到延續', expect: 'drag' },
   { id: 's_flow_delta_against', scope: 'scalp', key: 'flow:delta:against', name: '快速單逆足跡 Delta',   why: '5m 級別逆主動買賣淨量是否更差', expect: 'drag' },
   { id: 's_flow_ob_aligned',    scope: 'scalp', key: 'flow:ob:aligned',    name: '快速單掛單順向厚',     why: '掛單失衡在快進快出是否有即時邊際', expect: 'edge' },
@@ -35674,7 +35715,7 @@ function expScalpBlock(ctx, keys) {
       if (keys && keys.size) { if (v.key.startsWith('combo:')) { const [a, b] = v.key.slice(6).split('&'); if (keys.has(a) && keys.has(b)) return `實驗證實劣勢組合：${v.name}（n=${v.n}，勝率 ${(v.row.wr * 100).toFixed(0)}%）`; } else if (keys.has(v.key)) return `實驗證實劣勢：${v.name}（n=${v.n}）`; }
       if (v.key === 'macro:btcD1:against' && ctx.btcD1 === 'against') return `實驗證實劣勢：${v.name}（n=${v.n}，勝率 ${(v.row.wr * 100).toFixed(0)}%）`;
       if (v.key === 'tech:h1brk:against' && ctx.h1brk === 'against') return `實驗證實劣勢：${v.name}（n=${v.n}）`;
-      if (v.key === 'chips:ls:against' && ctx.ls === 'against') return `實驗證實劣勢：${v.name}（n=${v.n}）`;
+      if (v.key === 'chips:ls:aligned' && ctx.ls === 'aligned') return `實驗證實劣勢：${v.name}（n=${v.n}）`;
       if (v.key === 'pattern:outer:n' && ctx.outer === false) return `實驗證實劣勢：${v.name}（n=${v.n}）`;
     }
   } catch(_e) {}

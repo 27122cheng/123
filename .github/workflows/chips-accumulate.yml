@@ -1,0 +1,26 @@
+name: chips-accumulate
+# 2026-12-15：OKX 的多空人數比／持倉量／大戶持倉比／主動買賣量只給最近約 30 天。
+# 每 3 天到 backtest-data 分支跑一次 scripts/fetch_okx_chips.mjs（讀舊檔合併去重），讓籌碼面歷史持續累積，
+# 之後才驗證得了這些因子（backtest/bt10.mjs）。只抓籌碼，不重抓 K 線。
+# GitHub 只執行預設分支上的排程，所以這個檔案放在 main。
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '23 3 */3 * *'
+permissions:
+  contents: write
+jobs:
+  chips:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: backtest-data }
+      - uses: actions/setup-node@v4
+        with: { node-version: '20' }
+      - run: node scripts/fetch_okx_chips.mjs
+      - run: |
+          git config user.name "backtest-bot"
+          git config user.email "backtest-bot@users.noreply.github.com"
+          git add data/chips.json
+          git commit -m "籌碼面歷史累積（OKX）" || echo "no changes"
+          git push origin HEAD:backtest-data
