@@ -1,6 +1,7 @@
 name: fetch-okx-data
 on:
   workflow_dispatch:
+  # 排程累積籌碼面在 main 的 .github/workflows/chips-accumulate.yml（GitHub 只執行預設分支上的排程）
   push:
     branches: [backtest-data]
     paths: ['scripts/fetch_okx.mjs', 'scripts/fetch_okx_chips.mjs', '.github/workflows/fetch-okx.yml']
@@ -19,5 +20,5 @@ jobs:
           git config user.name "backtest-bot"
           git config user.email "backtest-bot@users.noreply.github.com"
           git add data
-          git commit -m "回測資料更新（OKX 永續 K 線）" || echo "no changes"
+          git commit -m "回測資料更新（OKX 永續 K 線／籌碼面累積）" || echo "no changes"
           git push
