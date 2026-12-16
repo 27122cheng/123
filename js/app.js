@@ -646,7 +646,7 @@ async function init() {
     state.data       = data;
     state.dataSource = source;
     _bootMark('K線完成' + (data && data.length ? `(${data.length}幣/${source})` : ''));
-    await _refreshLivePrices(data);   // OKX 即時價（快速單）＋ Pionex 報價（一般單）抓完、蓋上現價，才建單／監控
+    await _refreshLivePrices(data, 3000);   // OKX 即時價（快速單）＋ Pionex 報價（一般單）抓完、蓋上現價，才建單／監控（開頁首輪最多等 3 秒，不拖慢首次畫面；15 秒後背景輪會再補）
     _bootMark('即時報價');
     state.filtered   = [...data];
   } catch (e) {
@@ -3241,8 +3241,8 @@ function buildTradeSetup(coin, mtfData, deriv, globalMkt, whale, fearGreed) {
             </div>
           </div>
         </div>`;
-        if (existingActive.status === 'open')    return buildOpenPositionSetup(existingActive, price) + lockedConfPanel;
-        if (existingActive.status === 'pending') return buildPendingPositionSetup(existingActive, price) + lockedConfPanel;
+        if (existingActive.status === 'open')    return buildOpenPositionSetup(existingActive, tradeLivePx(existingActive, price).px) + lockedConfPanel;
+        if (existingActive.status === 'pending') return buildPendingPositionSetup(existingActive, tradeLivePx(existingActive, price).px) + lockedConfPanel;
       }
 
       const _learnDragNow = calcLearnDrag(learnPenShow);
@@ -3292,8 +3292,8 @@ function buildTradeSetup(coin, mtfData, deriv, globalMkt, whale, fearGreed) {
         </div>
       </div>`;
 
-      if (existingActive.status === 'open')    return buildOpenPositionSetup(existingActive, price) + confPanelHtml;
-      if (existingActive.status === 'pending') return buildPendingPositionSetup(existingActive, price) + confPanelHtml;
+      if (existingActive.status === 'open')    return buildOpenPositionSetup(existingActive, tradeLivePx(existingActive, price).px) + confPanelHtml;
+      if (existingActive.status === 'pending') return buildPendingPositionSetup(existingActive, tradeLivePx(existingActive, price).px) + confPanelHtml;
     }
     // 若 pendingCancelledByMacro = true，繼續往下執行新的交易分析
   }
@@ -14910,6 +14910,28 @@ function _mainPx(symbol, fallback, trade) {
     return fallback;
   } catch(_e) { return fallback; }
 }
+/* 一筆單「現在」的價格，與它下單的價位空間一致（2026-12-16，使用者回報「持倉頁面的價格與實際幣價不同」）。
+   持倉頁、幣種頁原本直接拿掃描的 coin.price（OKX 價位）——但 Pionex 單的進場／止損／止盈都在 Pionex 價位，
+   現價卻是 OKX，畫面上的現價、未實現 R、離進場距離全部對不上；幣種不在本輪掃描清單時現價直接空白。
+   規則：先取 OKX 現價（本輪掃描價；沒有就用 5 分鐘內的 OKX 全市場報價），
+   Pionex 單再經 _mainPx 換成 Pionex 報價（90 秒內的直接用，否則 OKX × 基差）。回傳 { px, src } */
+function tradeLivePx(t, okxFallback) {
+  try {
+    const sym = t && t.symbol; if (!sym) return { px: 0, src: '' };
+    let okx = parseFloat(okxFallback) || 0;
+    if (!okx) { const c = (state.data || []).find(d => d.symbol === sym); okx = parseFloat(c && c.price) || 0; }
+    if (!okx && typeof _okxPrices !== 'undefined') {
+      const o = _okxPrices[String(sym).replace('/', '').toUpperCase()];
+      if (o > 0 && Date.now() - (typeof _okxPricesAt !== 'undefined' ? _okxPricesAt : 0) < 5 * 60e3) okx = o;
+    }
+    const src = String(t.priceSrc || 'okx');
+    if (!src.startsWith('pionex')) return { px: okx, src: 'OKX' };
+    const px = _mainPx(sym, okx, t);
+    const q = (typeof pionexQuote === 'function') ? pionexQuote(sym, src === 'pionex_perp' ? 'perp' : 'spot') : null;
+    const direct = q && q.px > 0 && q.age <= PIONEX_FRESH_MS && px === q.px;
+    return { px, src: px === okx && !direct ? 'OKX（Pionex 報價不可用）' : (src === 'pionex_perp' ? 'Pionex 合約' : 'Pionex 現貨') + (direct ? '' : '（OKX×基差）') };
+  } catch(_e) { return { px: parseFloat(okxFallback) || 0, src: 'OKX' }; }
+}
 /* Pionex 報價現況一句話：給訊息與設定頁用 */
 function pionexDiag() {
   try {
@@ -14987,10 +15009,10 @@ async function pionexTestNow() {
    再把每個幣的 coin.price 換成剛抓到的 OKX 價（api.js stampLiveOkxPrices）。
    快速單在 OKX 成交判定、一般單換算到 Pionex（_coinForMain／_mainPx）都以這個現價為起點。 */
 let _livePxStat = { at: 0, stamped: 0, total: 0, okxAgeMs: null, err: '' };
-async function _refreshLivePrices(data) {
+async function _refreshLivePrices(data, maxWaitMs = 9000) {
   const jobs = [typeof refreshOkxPrices === 'function' ? refreshOkxPrices().catch(() => null) : null];
   if (mainPriceSrc().startsWith('pionex') && typeof fetchPionexPrices === 'function') jobs.push(fetchPionexPrices().catch(() => null));
-  try { await Promise.race([Promise.all(jobs), new Promise(r => setTimeout(r, 9000))]); } catch(_e) {}
+  try { await Promise.race([Promise.all(jobs), new Promise(r => setTimeout(r, maxWaitMs))]); } catch(_e) {}
   let n = 0; try { if (typeof stampLiveOkxPrices === 'function') n = stampLiveOkxPrices(data); } catch(_e) {}
   const oAt = (typeof _okxPricesAt !== 'undefined') ? _okxPricesAt : 0;
   _livePxStat = { at: Date.now(), stamped: n, total: Array.isArray(data) ? data.length : 0, okxAgeMs: oAt ? Date.now() - oAt : null,
@@ -15249,7 +15271,7 @@ const ROT_REGIME_LABEL = {
 /* ── 版本更新偵測 ────────────────────────────────────────────────
    長開分頁跑的是載入時的舊代碼，部署新版後不重新整理不會生效。
    每 30 分鐘抓一次 index.html 比對 app.js 版本參數，發現新版提示重新整理（每版只提示一次）。 */
-const APP_VERSION = '20260823u';  // 需與 index.html 的 app.js?v= 參數同步
+const APP_VERSION = '20260823v';  // 需與 index.html 的 app.js?v= 參數同步
 let _verNotified = '';
 /* 版本檢查升級為「自動更新」（2026-08）：偵測到新版先提示；頁面一轉入背景
    （切分頁/回主畫面）就自動重載套用——不打斷正在看盤的人，但保證下次
@@ -21637,7 +21659,7 @@ function renderPositionsPage() {
   // 開倉單＝現價到止損的剩餘距離（R）；掛單＝進場即止損的 1R
   let worstOpenR = 0;
   const cards = open.map(t => {
-    const cur = parseFloat((state.data.find(d => d.symbol === t.symbol) || {}).price) || 0;
+    const _lp = tradeLivePx(t); const cur = _lp.px;
     const entry   = t.entry   || 0;
     const sl      = t.sl      || 0;
     const tp1     = t.tp1     || 0;
@@ -21795,8 +21817,8 @@ function renderPositionsPage() {
 
       <div class="pos-grid">
         <div class="pos-cell">
-          <div class="pos-cell-lbl">現價</div>
-          <div class="pos-cell-val" style="color:${priceClr}">${cur ? fmtPrice(_tpx(cur)) : '—'}</div>
+          <div class="pos-cell-lbl" title="${_lp.src}">現價<span style="font-size:0.62rem;color:var(--text3);margin-left:3px">${_lp.src.replace(/（.*）/, '')}</span></div>
+          <div class="pos-cell-val" style="color:${priceClr}" title="${_lp.src}">${cur ? fmtPrice(_tpx(cur)) : '—'}</div>
         </div>
         <div class="pos-cell">
           <div class="pos-cell-lbl">進場價</div>
@@ -21983,7 +22005,7 @@ function renderPositionsPage() {
             const _fbR    = Math.abs((t.entry || 0) - (t.sl || 0));
             const _fbTp1  = t.tp1 || (_fbR > 0 ? (t.direction === 'long' ? (t.entry||0) + _fbR * 1.5 : (t.entry||0) - _fbR * 1.5) : 0);
             const expiry  = t.timestamp ? fmtDateTime(t.timestamp + (isLongTermCard ? SIGNAL_COOLDOWN * 12 : SIGNAL_COOLDOWN * 2)) : '—';
-            const cur     = parseFloat((state.data.find(d => d.symbol === t.symbol) || {}).price) || 0;
+            const cur     = tradeLivePx(t).px;
             const distPct = (cur && t.entry) ? (((cur - t.entry) / t.entry) * 100 * (isLong ? 1 : -1)).toFixed(2) : null;
             const distClr = distPct === null ? 'var(--text3)' : Math.abs(parseFloat(distPct)) <= 0.5 ? 'var(--bull)' : 'var(--text2)';
             const typeLabel = '';
