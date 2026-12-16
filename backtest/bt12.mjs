@@ -161,3 +161,12 @@ console.log(line(withEx(gated.filter(r => r.f.ext >= EXT), ALT), `　＋突破 �
   const A0 = gated, A1 = gated.filter(r => r.f.ext >= EXT), A2 = withEx(gated, ALT), A3 = withEx(A1, ALT);
   console.log('\n逐月 期望R／勝率（現行｜突破≥0.14｜出場改｜兩者）');
   for (const m of ms) console.log(m + '　' + [A0, A1, A2, A3].map(s => { const x = s.filter(r => mo(r) === m); return `${x.length} 筆 ${fx(exp(x))} ${wr(x).toFixed(0)}%`; }).join('｜')); }
+
+// ── ⑥ 預測勝率校準先驗（硬門＋突破延伸 ≥0.14，即 12/16 後線上實際會建的單）──
+{ const S = base.filter(r => r.f.ext >= EXT); const m2 = S[S.length >> 1].t;
+  console.log(`\n══ ⑥ 校準先驗（硬門＋延伸 ≥${EXT}，${S.length} 筆）══`);
+  for (const [lab, lo, hi] of [['<55%', 0, 0.55], ['55～65%', 0.55, 0.65], ['≥65%', 0.65, 1.01]]) {
+    const s = S.filter(r => r.p >= lo && r.p < hi); if (!s.length) { console.log(`${lab} 0 筆`); continue; }
+    console.log(`${lab} ${s.length} 筆　模型平均 ${(s.reduce((a, r) => a + r.p, 0) / s.length * 100).toFixed(1)}%　實際勝率 ${wr(s).toFixed(1)}%（前半 ${wr(s.filter(r => r.t < m2)).toFixed(1)}%｜後半 ${wr(s.filter(r => r.t >= m2)).toFixed(1)}%）　期望 ${fx(exp(s))}R`); }
+  const g = S.filter(r => r.p >= 0.65 || r.hot); console.log(`門檻通過 ${g.length} 筆：模型平均 ${(g.reduce((a, r) => a + r.p, 0) / g.length * 100).toFixed(1)}%、實際 ${wr(g).toFixed(1)}%`); }
+export { ALL, base, gated, run, EXT };

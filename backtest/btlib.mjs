@@ -20,13 +20,15 @@ const TFMS = { '5m': 5 * 60e3, '15m': 15 * 60e3, '1H': 3600e3, '4H': 4 * 3600e3,
 const session = t => { const h = new Date(t).getUTCHours(); return (h >= 7 && h < 10) || (h >= 12 && h < 15) ? 'LN/NY' : (h >= 1 && h < 4) ? 'ASIA' : 'OFF'; };
 
 // 出場模擬：止盈一出 p1、剩餘移到 +lockR、止盈二全出；同棒先算止損（保守）
-function simulate(bars, i0, isLong, entry, sl, tp1R, tp2R, maxBars, feeR, p1 = 0.6, lockR = 0.5) {
+// strictFill（2026-12-16）：限價單在成交棒 i0 的高點（多）／低點（空）可能發生在成交之前，止盈只認收盤；止損仍用整根（保守）
+function simulate(bars, i0, isLong, entry, sl, tp1R, tp2R, maxBars, feeR, p1 = 0.6, lockR = 0.5, strictFill = false) {
   const risk = Math.abs(entry - sl); if (!(risk > 0)) return null;
   const dir = isLong ? 1 : -1; const tp1 = entry + dir * risk * tp1R, tp2 = entry + dir * risk * tp2R;
   let slNow = sl, tp1Hit = false, r = 0, exitI = i0;
   for (let i = i0; i < Math.min(bars.length, i0 + maxBars); i++) {
     const h = bars[i][2], l = bars[i][3]; exitI = i;
-    const hitSl = isLong ? l <= slNow : h >= slNow; const hitTp2 = isLong ? h >= tp2 : l <= tp2; const hitTp1 = !tp1Hit && (isLong ? h >= tp1 : l <= tp1);
+    const th = strictFill && i === i0 ? bars[i][4] : h, tl = strictFill && i === i0 ? bars[i][4] : l;
+    const hitSl = isLong ? l <= slNow : h >= slNow; const hitTp2 = isLong ? th >= tp2 : tl <= tp2; const hitTp1 = !tp1Hit && (isLong ? th >= tp1 : tl <= tp1);
     if (hitSl) { const rr = dir * (slNow - entry) / risk; r += (tp1Hit ? 1 - p1 : 1.0) * rr; return { r: r - feeR, bars: i - i0, how: tp1Hit ? 'trail' : 'sl' }; }
     if (hitTp1) { tp1Hit = true; r += p1 * tp1R; slNow = entry + dir * risk * lockR; if (p1 >= 1) return { r: r - feeR, bars: i - i0, how: 'tp1' }; }
     if (hitTp2 && tp1Hit) { r += (1 - p1) * tp2R; return { r: r - feeR, bars: i - i0, how: 'tp2' }; }

@@ -14843,6 +14843,15 @@ function mainPriceSrc() { try { const v = loadSettings().mainPriceSrc; return (v
      被擋的 <0.14 ATR 164 筆 +0.013R 勝率 51%。前後半段（9/23 為界）方向一致：低三分之一 −0.06／0.00、高三分之一 +0.23／+0.16。
    約擋掉三成的回踩單。 */
 const H1RT_MIN_EXT = 0.14;
+/* 1H 突破回踩專用出場（2026-12-16，backtest/bt14.mjs；使用者：「有更好的方式能讓勝率更高且獲利和回撤更好嗎」）
+   先修正回測偏差：限價單在「成交那根」的高點可能發生在成交之前，舊模擬拿它算止盈（止盈一越近灌水越多）。
+   改成成交棒只認收盤後，現行出場（止損 1×ATR、止盈一 1R 出 50%、鎖 +0.3R、尾倉 4R＋追蹤）在線上會建的 389 筆：
+     勝率 52.4%、+0.075R、最大回撤 29R（前半 50.5%／+0.020R／21R，後半 54.3%／+0.128R／27R）
+   2,592 組網格中，前後半段「勝率、期望、回撤」三項同時不輸現行的有 130 組；勝率最高且期望最好的一組：
+     止損 1.3×ATR、止盈一 0.4R 出 30%、止損移到成本、尾倉 4R、不追蹤
+     → 勝率 70.7%、+0.132R、最大回撤 25R（前半 69.8%／+0.104R／20R，後半 71.6%／+0.159R／21R）
+   追蹤停利（回吐 1R）的版本期望掉到 +0.04R，所以這個計畫不追蹤（trailGiveR 99＝關閉）。 */
+const H1RT_EXIT_PLAN = { slMult: 1.3, tp1R: 0.4, tp2R: 4.0, tp1Frac: 0.3, tp1LockR: 0, trailGiveR: 99, label: '回踩高勝率' };
 const MAIN_EXIT_PLANS = {
   high:     { tp1R: 1.0, tp2R: 4.0, tp1Frac: 0.5, tp1LockR: 0.3, trailGiveR: 0.5, pMin: 0.65, label: '高勝率' },
   balanced: { tp1R: 1.0, tp2R: 4.0, tp1Frac: 0.5, tp1LockR: 0.3, trailGiveR: 0.5, pMin: null, label: '平衡' },
@@ -15271,7 +15280,7 @@ const ROT_REGIME_LABEL = {
 /* ── 版本更新偵測 ────────────────────────────────────────────────
    長開分頁跑的是載入時的舊代碼，部署新版後不重新整理不會生效。
    每 30 分鐘抓一次 index.html 比對 app.js 版本參數，發現新版提示重新整理（每版只提示一次）。 */
-const APP_VERSION = '20260823v';  // 需與 index.html 的 app.js?v= 參數同步
+const APP_VERSION = '20260823w';  // 需與 index.html 的 app.js?v= 參數同步
 let _verNotified = '';
 /* 版本檢查升級為「自動更新」（2026-08）：偵測到新版先提示；頁面一轉入背景
    （切分頁/回主畫面）就自動重載套用——不打斷正在看盤的人，但保證下次
@@ -15805,7 +15814,8 @@ function buildTelegramText(coin, direction, setup, macroCache, siteUrl, opts) {
   // 回測機率模型預測勝率（7 因子邏輯迴歸，樣本外 AUC 0.60）；<56% 時倉位已自動縮小
   const _bpC = (() => { try { return btProbCalibrated(setup.btProb); } catch(_e) { return { applied: false }; } })();
   const _bpLine = isFinite(parseFloat(setup.btProb))
-    ? `📈 回測模型預測勝率：<b>${Math.round(parseFloat(setup.btProb) * 100)}%</b>${_bpC.applied ? `，實倉校準後 <b>${Math.round(_bpC.pc * 100)}%</b>（${_bpC.note}）` : ''}${(_bpC.applied ? _bpC.pc : parseFloat(setup.btProb)) < 0.56 ? '（偏低，倉位已縮）' : parseFloat(setup.btProb) >= 0.65 ? '（高分位）' : ''}\n`
+    ? (() => { const _sh = btProbShown(setup.btProb);   // 2026-12-16：主數字改為校準後勝率（模型原值在誠實回測下高估約 7 點）
+        return `📈 預測勝率：<b>${Math.round(_sh.pc * 100)}%</b>（${_sh.src}；模型原值 ${Math.round(parseFloat(setup.btProb) * 100)}%）${(_bpC.applied ? _bpC.pc : parseFloat(setup.btProb)) < 0.56 ? '（偏低，倉位已縮）' : parseFloat(setup.btProb) >= 0.65 ? '（高分位）' : ''}\n`; })()
     : '';
   const _priceLines = (canScaleIn
     ? (`📍 <b>進場：$${_fmt(_px(setup.entry))}</b> ${_modeTag}\n` +
@@ -18442,6 +18452,8 @@ function updateOpenTrades(data) {
         if (exitShadowUpdate(trade, _curR, _peakR, _tp2R)) changed = true;
       }
       const _lockR   = Math.max(_xc.tp1LockR, _peakR - _xc.trailGiveR);   // 鎖住峰值後方 trailGiveR，地板為 TP1 鎖利位
+      // 出場計畫明定不追蹤（trailGiveR ≥50，1H 突破回踩 bt14：追蹤版期望 +0.04R vs 不追蹤 +0.13R）→ 止損停在成本，不做 R 追蹤／結構跟隨
+      const _noTrail = _xc.trailGiveR >= 50;
       let _trailSL = isLong ? entry + _lockR * baseRisk : entry - _lockR * baseRisk;
       /* ── 結構跟隨（2026-08）：R 版移動停利只認「距離」，不認「地形」。
          價格每收復一道獲利側合流區（越過區遠緣 0.25R 以上），止損至少推到
@@ -18484,7 +18496,7 @@ function updateOpenTrades(data) {
           }
         } catch(_e) {}
       }
-      if ((isLong ? _trailSL > trade.sl : _trailSL < trade.sl) && _slMoveWorth(trade, _trailSL, baseRisk, isLong)) {
+      if (!_noTrail && (isLong ? _trailSL > trade.sl : _trailSL < trade.sl) && _slMoveWorth(trade, _trailSL, baseRisk, isLong)) {
         const _oldSL = trade.sl;
         trade.sl = _trailSL; trade.slMovedAt = Date.now(); changed = true;
         // 止損調整 → 立即通知（移動停利往獲利方向推進，實盤需同步改單）
@@ -18505,7 +18517,7 @@ function updateOpenTrades(data) {
           trade.tp1Frac = _xc.tp1ExitFrac;   // 記下當時的減倉比例：日後參數變了，舊單的損益仍照當時規則算
           changed = true;
           sendSLChangeNotification(trade, _slBefore, trade.sl,
-            `觸及止盈一：減倉 ${Math.round(_xc.tp1ExitFrac * 100)}%，止損上移鎖定 +${_xc.tp1LockR}R 獲利`);
+            `觸及止盈一：減倉 ${Math.round(_xc.tp1ExitFrac * 100)}%，${_xc.tp1LockR > 0 ? `止損上移鎖定 +${_xc.tp1LockR}R 獲利` : '止損移到成本（尾倉不追蹤，看止盈二）'}`);
           tp1Hits.push({ trade, coin, cur });
         } else if (cur <= trade.sl) {
           // 止損被觸及：成本以上=移動停利獲利了結(tp1贏)、成本=保本(be)、成本以下=止損(sl)
@@ -18522,7 +18534,7 @@ function updateOpenTrades(data) {
           trade.tp1Frac = _xc.tp1ExitFrac;
           changed = true;
           sendSLChangeNotification(trade, _slBefore, trade.sl,
-            `觸及止盈一：減倉 ${Math.round(_xc.tp1ExitFrac * 100)}%，止損下移鎖定 +${_xc.tp1LockR}R 獲利`);
+            `觸及止盈一：減倉 ${Math.round(_xc.tp1ExitFrac * 100)}%，${_xc.tp1LockR > 0 ? `止損下移鎖定 +${_xc.tp1LockR}R 獲利` : '止損移到成本（尾倉不追蹤，看止盈二）'}`);
           tp1Hits.push({ trade, coin, cur });
         } else if (cur >= trade.sl) {
           outcome = trade.sl < entry ? 'tp1' : (trade.sl > entry ? 'sl' : 'be');
@@ -26727,6 +26739,16 @@ function btProbCalib() {
    校準值、交易紀錄存 btProbC 供研究台對照。不碰高勝率模式的 ≥65% 硬門（規則④：桶一偏低會把整個模式擋死）。 */
 const BT_CALIB_BUCKETS = [[0, 0.55], [0.55, 0.65], [0.65, 1.01]];
 const BT_CALIB_PRIOR = 20, BT_CALIB_MIN_N = 20;
+/* 誠實回測先驗（2026-12-16，backtest/bt14.mjs 末段）：BT_PROB_MODEL 是用舊成交假設訓練的。
+   在誠實成交（成交棒止盈只認收盤）＋1H 突破回踩專用出場（H1RT_EXIT_PLAN）、硬門＋突破延伸 ≥0.14 的 552 筆上：
+     55～65% 桶：模型平均 61.8% → 實際勝率 72.6%（前半 72.9%／後半 72.4%），期望 +0.04R
+     ≥65% 桶：模型平均 68.9% → 實際勝率 70.6%（前半 71.0%／後半 70.0%），期望 +0.15R
+   新出場下勝率由「止盈一 0.4R」決定，模型分數只排得出期望值、排不出勝率（兩桶等張合併 ≈ 71.6%）；
+   <55% 桶硬門後沒有樣本，比照取 70%。
+   用途：① 實倉校準的收縮中心改為回測實際值（原本收縮回模型值）
+         ② 實倉樣本不足時，訊息顯示的「預測勝率」用回測實際值（btProbShown）。
+   不碰倉位軟門與高勝率門檻（規則④：門檻是對模型原始值設計的）。 */
+const BT_CALIB_BT_PRIOR = [{ model: 0.53, real: 0.70 }, { model: 0.618, real: 0.716 }, { model: 0.689, real: 0.716 }];
 function btProbCalibrated(p) {
   const out = { p: null, pc: null, n: 0, applied: false, note: '' };
   const pp = parseFloat(p); if (!isFinite(pp)) return out;
@@ -26739,7 +26761,9 @@ function btProbCalibrated(p) {
       const lo = BT_CALIB_BUCKETS[i][0], hi = BT_CALIB_BUCKETS[i][1];
       const mid = (b.pred != null) ? b.pred / 100 : (lo + Math.min(hi, 0.8)) / 2;
       if (!b.n || b.n < BT_CALIB_MIN_N || b.real == null) return { v: mid, n: b.n || 0, on: false };
-      return { v: (b.real / 100 * b.n + BT_CALIB_PRIOR * mid) / (b.n + BT_CALIB_PRIOR), n: b.n, on: true };
+      // 收縮中心：誠實回測的實際勝率（＋本桶模型均值與回測模型均值的差，保留桶內位置）
+      const _bt = BT_CALIB_BT_PRIOR[i]; const ctr = _bt ? _bt.real + (mid - _bt.model) : mid;
+      return { v: (b.real / 100 * b.n + BT_CALIB_PRIOR * ctr) / (b.n + BT_CALIB_PRIOR), n: b.n, on: true };
     });
     // 等張：相鄰倒掛就合併取平均（最多兩輪）
     const on = pc.map((x, i) => x.on ? i : -1).filter(i => i >= 0);   // 只在啟用的桶之間做（中間桶樣本不足時跳過它）
@@ -26754,6 +26778,14 @@ function btProbCalibrated(p) {
     out.note = `實倉 ${b.n} 筆：模型 ${b.pred}% → 實際 ${b.real}%`;
   } catch(_e) {}
   return out;
+}
+/* 給人看的預測勝率：實倉校準啟用就用它；否則用誠實回測先驗（模型值 − 該桶的回測高估量）。回傳 { pc, src } */
+function btProbShown(p) {
+  const pp = parseFloat(p); if (!isFinite(pp)) return { pc: null, src: '' };
+  try { const c = btProbCalibrated(pp); if (c.applied) return { pc: c.pc, src: c.note, live: true }; } catch(_e) {}
+  const bi = pp < 0.55 ? 0 : pp < 0.65 ? 1 : 2; const b = BT_CALIB_BT_PRIOR[bi];
+  const pc = +Math.max(0.05, Math.min(0.95, pp - (b.model - b.real))).toFixed(3);
+  return { pc, src: `誠實回測校準（此區間模型平均 ${Math.round(b.model * 100)}% → 實際 ${Math.round(b.real * 100)}%）`, live: false };
 }
 /* ── 成效診斷（2026-10-19）：從實倉紀錄自動找出「成效不好的原因」────────────────
    拿已完結的一般單與快速單，按規則版本（2026-10-06 之前＝舊規則：含回踩限價、1.5R 出場、無閘門）、
@@ -27467,8 +27499,9 @@ function computeSimpleSetup(coin, isLong) {
     if (typeof _entryIsH1 !== 'undefined' && _entryIsH1) {
       // 1H 突破：止損 max(1×1H ATR, 1%)——回測中 0.8～1.5×ATR 結果幾乎相同，1× 回撤最小
       const _h1A = parseFloat((typeof _entryIsRetest !== 'undefined' && _entryIsRetest ? coin.h1Rt : coin.h1Brk)?.atr) || parseFloat(coin.h1Atr) || 0;
-      _brkDist = Math.max(_brkDist, _h1A * 1.0, price * 0.01);
-      _brkDesc = '1H 突破止損 1×1H ATR（下限 1%，突破位失守即出）';
+      const _rtM = (typeof _entryIsRetest !== 'undefined' && _entryIsRetest) ? H1RT_EXIT_PLAN.slMult : 1.0;   // 回踩單 1.3×（bt14）
+      _brkDist = Math.max(_brkDist, _h1A * _rtM, price * 0.01);
+      _brkDesc = `1H 突破止損 ${_rtM}×1H ATR（下限 1%，突破位失守即出）`;
     }
     const _brkSl = isLong ? entry - _brkDist : entry + _brkDist;
     // 突破單一律用突破幾何（1H 突破連更遠的結構止損也不用：止損該釘在被突破的位置外側）
@@ -27618,10 +27651,10 @@ function computeSimpleSetup(coin, isLong) {
   if (((typeof _entryIsStop !== 'undefined' && _entryIsStop) || (typeof _entryIsRetest !== 'undefined' && _entryIsRetest)) && risk > 0) {
     /* 2026-10-06／10-10 追加回測：TP1 後追蹤回吐 0.5R（原 0.8R）＋尾倉 4R；止盈一距離與減倉比例依交易模式
        （高勝率 0.5R 出 60%／平衡 1R 出 50%），見 MAIN_EXIT_PLANS 的數據。 */
-    const _mp = mainExitPlan();
+    const _mp = (typeof _entryIsRetest !== 'undefined' && _entryIsRetest) ? { ...H1RT_EXIT_PLAN } : mainExitPlan();
     tp1 = isLong ? entry + risk * _mp.tp1R : entry - risk * _mp.tp1R; _tp1Tag = 'rr';
     tp2 = isLong ? entry + risk * _mp.tp2R : entry - risk * _mp.tp2R; _tp2Tag = 'rr';
-    _stopPlan = { tp1R: _mp.tp1R, tp2R: _mp.tp2R, tp1Frac: _mp.tp1Frac, tp1LockR: _mp.tp1LockR, trailGiveR: _mp.trailGiveR, mode: mainMode() };
+    _stopPlan = { tp1R: _mp.tp1R, tp2R: _mp.tp2R, tp1Frac: _mp.tp1Frac, tp1LockR: _mp.tp1LockR, trailGiveR: _mp.trailGiveR, mode: mainMode(), label: _mp.label };
   }
 
   // 長線單（_isLongTerm）：估算 8:1 RR 目標並驗證 >= 7:1
@@ -28041,7 +28074,9 @@ function computeSimpleSetup(coin, isLong) {
                   : _mtfContraH4 ? '（4H逆向）'
                   : _mtfContraDay ? '（日線逆向）' : '';
   const tp1Reason = _stopPlan
-    ? `突破單（${_stopPlan.mode === 'high' ? '高勝率' : '平衡'}模式）止盈一 ${_stopPlan.tp1R}R${_mtfLabel}，到達後減倉 ${Math.round(_stopPlan.tp1Frac * 100)}%、止損鎖 +${_stopPlan.tp1LockR}R，尾倉追蹤（回吐 ${_stopPlan.trailGiveR}R）至 ${_stopPlan.tp2R}R`
+    ? (_stopPlan.trailGiveR >= 50
+        ? `1H 突破回踩（${_stopPlan.label}出場）止盈一 ${_stopPlan.tp1R}R${_mtfLabel}，到達後減倉 ${Math.round(_stopPlan.tp1Frac * 100)}%、止損移到${_stopPlan.tp1LockR > 0 ? ` +${_stopPlan.tp1LockR}R` : '成本'}，尾倉不追蹤、直接看 ${_stopPlan.tp2R}R`
+        : `突破單（${_stopPlan.mode === 'high' ? '高勝率' : '平衡'}模式）止盈一 ${_stopPlan.tp1R}R${_mtfLabel}，到達後減倉 ${Math.round(_stopPlan.tp1Frac * 100)}%、止損鎖 +${_stopPlan.tp1LockR}R，尾倉追蹤（回吐 ${_stopPlan.trailGiveR}R）至 ${_stopPlan.tp2R}R`)
     : `${_tp1DescMap[_tp1Tag] || `短線目標 R/R ${_rr1}:1`}${_mtfLabel}，到達後減倉 60%`;
   const tp2Reason = `${_tp2DescMap[_tp2Tag] || `波段目標 R/R ${_rr2}:1`}，剩餘倉位移至成本`;
 

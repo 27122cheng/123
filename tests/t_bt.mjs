@@ -63,7 +63,7 @@ const pb = await p.evaluate(async (mk) => {
 if (pb.mode !== 'limit' || pb.built || !pb.keys.length || pb.flag) throw new Error('回踩限價單應停用：' + JSON.stringify(pb));
 console.log(`✓ 回踩限價單停用：setup=${pb.mode} → 不建單，漏斗記「${pb.keys[0]}」`);
 
-// ══ ② 突破單幾何：止盈一 1R、止盈二 2.5R、出場計畫 50%／+0.3R；回踩單不帶計畫 ══
+// ══ ② 突破單幾何：1H 突破回踩用 H1RT_EXIT_PLAN（0.4R 出 30%、成本、4R、不追蹤）；回踩單不帶計畫 ══
 const geo = await p.evaluate((mk) => {
   const mkCoin = (0, eval)('(' + mk + ')');
   const c = mkCoin('GE/USDT', 74); c.adx = 32; c.price = '100'; c.ema20 = '99.2'; delete _tradeSetupCache[c.symbol];
@@ -71,12 +71,12 @@ const geo = await p.evaluate((mk) => {
   const r = Math.abs(s.entry - s.sl);
   const c2 = mkCoin('GL/USDT', 74); c2.adx = 14; c2.price = '100'; c2.ema20 = '99.2'; c2.signal15m = 'neutral'; delete c2.h1Rt; delete _tradeSetupCache[c2.symbol];
   const s2 = computeSimpleSetup(c2, true);
-  const plan = mainExitPlan();
+  const plan = { ...H1RT_EXIT_PLAN };   // 2026-12-16：1H 突破回踩改用專用出場（bt14），其他突破單仍 mainExitPlan()
   return { plan, modeName: mainMode(), mode: s.entryMode, tag: s.entryTag, tp1R: +((s.tp1 - s.entry) / r).toFixed(2), tp2R: +((s.tp2 - s.entry) / r).toFixed(2), frac: s.tp1FracPlan, lock: s.tp1LockRPlan, trail: s.trailGiveRPlan, rrBlocked: s.rrBlocked, reason: s.tp1Reason, mode2: s2.entryMode, tag2: s2.entryTag, frac2: s2.tp1FracPlan };
 }, MK);
 if (geo.tag !== 'h1retest' || geo.mode !== 'limit') throw new Error('夾具應走 1H 突破回踩（2026-12-14 起取代追價停損單）：' + JSON.stringify(geo));
 if (geo.modeName !== 'high' || geo.tp1R !== geo.plan.tp1R || geo.tp2R !== geo.plan.tp2R || geo.frac !== geo.plan.tp1Frac || geo.lock !== geo.plan.tp1LockR || geo.trail !== geo.plan.trailGiveR || geo.rrBlocked || !geo.reason.includes(`減倉 ${Math.round(geo.plan.tp1Frac * 100)}%`)) throw new Error('突破單出場幾何錯誤：' + JSON.stringify(geo));
-if (geo.tp1R !== 1 || geo.frac !== 0.5 || geo.lock !== 0.3) throw new Error('所有模式止盈一應在 1R 出 50% 鎖 0.3R：' + JSON.stringify(geo));
+if (geo.tp1R !== 0.4 || geo.frac !== 0.3 || geo.lock !== 0 || geo.trail !== 99) throw new Error('1H 突破回踩應用專用出場（0.4R 出 30%、成本、不追蹤）：' + JSON.stringify(geo));
 if (geo.mode2 === 'stop' || geo.frac2 != null || geo.tag2 === 'h1retest') throw new Error('回踩單不應帶突破出場計畫：' + JSON.stringify(geo));
 console.log(`✓ 突破單（${geo.modeName} 模式）：止盈一 ${geo.tp1R}R、止盈二 ${geo.tp2R}R、減倉 ${geo.frac * 100}%、鎖 +${geo.lock}R、追蹤回吐 ${geo.trail}R，R/R 門檻不擋；回踩單（${geo.mode2}）不帶計畫`);
 
@@ -133,7 +133,7 @@ if (sc.a || sc.b || sc.fee !== 0.08 || sc.slMin !== 0.7 || !sc.c || !sc.rev) thr
 console.log(`✓ 快速單：突破／動能模式停用，費用門 ${sc.fee * 100}% R（止損 ≥1.25%），學習止損下限 ${sc.slMin}×ATR；回踩確認／回歸家族保留`);
 
 // ══ ⑤ 1H 突破（2026-12-14 改）：追價停損單停用；有 h1Rt → 在突破位掛限價（h1retest），止損 ≥ max(1×1H ATR, 1%)；反向／已跌回突破位下不採 ══
-const { tp1R: mainExitPlanTp1, tp1Frac: mainExitPlanFrac } = await p.evaluate(() => mainExitPlan());
+const { tp1R: mainExitPlanTp1, tp1Frac: mainExitPlanFrac } = await p.evaluate(() => H1RT_EXIT_PLAN);   // 2026-12-16：1H 突破回踩用專用出場（bt14）
 const h1 = await p.evaluate((mk) => {
   const mkCoin = (0, eval)('(' + mk + ')');
   const base = () => { const c = mkCoin('HB/USDT', 74); c.price = '100.5'; c.ema20 = '99.5'; c.adx = 22; delete c.h1Rt; c.h1Brk = { dir: 'bull', lvl: 101.5, atr: 1.2, age: 0 }; c.h1Atr = 1.2; return c; };
