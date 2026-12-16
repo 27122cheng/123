@@ -195,8 +195,8 @@ function okxPriceHealth() {
    只取 USDT 本位永續（-USDT-SWAP），幣本位（-USD-SWAP）不列入。 */
 async function refreshOkxPrices() {
   try {
-    const r = await okxApiFetch('market/tickers', { instType: 'SWAP' });
-    if (!r || !r.json) return;   // 通道全部不可用（診斷已於 okxApiFetch 輸出）
+    const r = await okxApiFetch('market/tickers', { instType: 'SWAP' }, 8000, { priority: true });
+    if (!r || !r.json) { _okxPricesErr = r && r.status === 429 ? 'OKX 限速 429' : 'OKX 報價通道不可用'; feedStamp('price', false, _okxPricesErr); return; }   // 通道全部不可用（診斷已於 okxApiFetch 輸出）
     const arr = r.json?.data;
     if (!Array.isArray(arr) || !arr.length) {
       _okxPricesErr = 'OKX 行情回應為空或格式異常';
@@ -219,6 +219,7 @@ async function refreshOkxPrices() {
     _okxPricesAt = Date.now();
     _okxPricesErr = '';
     try { if (typeof _pxBasisSample === 'function') _pxBasisSample(); } catch(_e) {}   // 與 Pionex 快照配對取基差（誰後到誰配）
+    try { _bnBasisSample(); } catch(_e) {}                                               // 與幣安現貨快照配對取基差
     feedStamp('price', true, _okxPricesCount + ' 個幣種');
   } catch(e) {
     _okxPricesErr = String(e?.message || e);
@@ -233,6 +234,86 @@ function toOkx(sym, binanceCur, level) {
      ÷ 掃描現價」把顯示數字乘一次，等於用一份可能是幾分鐘前的報價去扭曲訊息——
      訊息上的數字跟系統追蹤的數字不一樣，是最危險的一種不一致。顯示一律以紀錄為準。 */
   return level;
+}
+
+/* ── 幣安 → OKX 價格對齊改用「基差」（2026-12-16，使用者回報「即時幣價有時不正確、快速單沒對齊 OKX」）──
+   掃描的 K 線多半走幣安，再乘一個比例搬到 OKX 價位空間。舊做法比例＝「OKX 報價快取 ÷ 幣安最後收盤」：
+   · OKX 報價是在「上一輪掃描結束後」才抓的（fire-and-forget），本輪對齊用的是 1～2 分鐘前的 OKX 價；
+   · 抓取失敗或被限速隊列丟掉時，快取可以停在更久以前，且沒有任何新鮮度檢查。
+   兩個不同時刻的價格相除，比值裡混的是「這段時間行情走了多少」——整組 K 線（現價、高低點、均線）一起被扭曲，
+   現價也就等於舊的 OKX 價。和 2026-12-14 Pionex 基差是同一類錯誤，用同一個解法：
+   每輪掃描開頭同時抓「幣安現貨全市場價」與「OKX 永續全市場價」，20 秒內配對取 OKX÷幣安，
+   每幣保留最近 9 個樣本、30 分鐘內的中位數＝基差（兩所同幣的價差很穩定，中位數濾掉時間差雜訊）。
+   對齊比例優先用基差；沒有基差時，OKX 報價須在 20 秒內才用即時比值；都沒有就不對齊並標記。 */
+const BN_BASIS = { pairMs: 20e3, keep: 9, maxAgeMs: 30 * 60e3, maxDev: 0.05, freshMs: 20e3 };
+const _bnBasis = {};            // { BTCUSDT: [{ r, t }] }
+let _bnSpot = {}, _bnSpotAt = 0;
+function _bnBasisSample(spot, at) {
+  if (spot && Object.keys(spot).length) { _bnSpot = spot; _bnSpotAt = at || Date.now(); }
+  if (!_bnSpotAt || !_okxPricesAt || Math.abs(_bnSpotAt - _okxPricesAt) > BN_BASIS.pairMs) return 0;
+  const t = Math.max(_bnSpotAt, _okxPricesAt); let n = 0;
+  for (const sym of Object.keys(_bnSpot)) {
+    const b = _bnSpot[sym], o = _okxPrices[sym];
+    if (!(b > 0) || !(o > 0)) continue;
+    const r = o / b; if (Math.abs(r - 1) > BN_BASIS.maxDev) continue;   // 代號撞名（同代號不同幣）／異常報價
+    const arr = _bnBasis[sym] || (_bnBasis[sym] = []);
+    if (arr.length && arr[arr.length - 1].t === t) continue;
+    arr.push({ r, t }); if (arr.length > BN_BASIS.keep) arr.shift(); n++;
+  }
+  return n;
+}
+function okxBasis(sym) {
+  const arr = _bnBasis[String(sym).replace('/', '').toUpperCase()]; if (!arr) return null;
+  const cut = Date.now() - BN_BASIS.maxAgeMs;
+  const rs = arr.filter(x => x.t >= cut).map(x => x.r).sort((a, b) => a - b);
+  if (!rs.length) return null;
+  const m = rs.length >> 1; return { r: rs.length % 2 ? rs[m] : (rs[m - 1] + rs[m]) / 2, n: rs.length };
+}
+/* 幣安價位 → OKX 價位的比例；回傳 { k, how } 或 null（不對齊） */
+function okxAlignK(sym, binanceLast) {
+  const key = String(sym).replace('/', '').toUpperCase();
+  const b = okxBasis(key);
+  if (b && b.r > 0.9 && b.r < 1.1) return { k: b.r, how: 'basis' };
+  const o = _okxPrices[key];
+  if (o > 0 && binanceLast > 0 && Date.now() - _okxPricesAt <= BN_BASIS.freshMs) {
+    const k = o / binanceLast; if (k > 0.9 && k < 1.1) return { k, how: 'live' };
+  }
+  return null;
+}
+function _alignRowsToOkx(symbol, rows) {
+  try {
+    if (!rows || !rows.length) return rows;
+    const lastClose = parseFloat(rows[rows.length - 1][4]);
+    if (!(lastClose > 0)) return rows;
+    const a = okxAlignK(symbol, lastClose); if (!a) return rows;   // 無基差、OKX 報價也不新鮮 → 維持幣安
+    const k = a.k; if (Math.abs(k - 1) < 1e-9) return rows;
+    return rows.map(r => {
+      const o = r.slice();
+      o[1] = String(parseFloat(r[1]) * k); o[2] = String(parseFloat(r[2]) * k);
+      o[3] = String(parseFloat(r[3]) * k); o[4] = String(parseFloat(r[4]) * k);
+      o[7] = String((parseFloat(r[7]) || 0) * k);       // 計價幣成交額同步縮放
+      return o;
+    });
+  } catch(_e) { return rows; }
+}
+/* 掃描結束後把每個幣的現價換成剛抓到的 OKX 即時價（20 秒內、與掃描價差 ≤3%）。
+   K 線最後收盤是「抓 K 線那一刻」的價，一輪掃描要幾十秒，前面批次的幣到建單／監控時已經舊了；
+   快速單的成交判定、一般單的 Pionex 換算都以 coin.price 為準，所以現價必須是剛抓的 OKX 價。
+   原本的 K 線收盤價保留在 klinePrice。回傳更新的幣數。 */
+function stampLiveOkxPrices(data) {
+  if (!Array.isArray(data) || !(Date.now() - _okxPricesAt <= BN_BASIS.freshMs)) return 0;
+  let n = 0;
+  for (const c of data) {
+    if (!c || !c.symbol) continue;
+    const key = String(c.symbol).replace('/', '').toUpperCase(), o = _okxPrices[key], cur = parseFloat(c.price);
+    if (!(o > 0)) { c.pxLive = false; continue; }
+    if (cur > 0 && Math.abs(o / cur - 1) > 0.03) { c.pxLive = false; continue; }   // 差太多＝代號撞名或報價異常，不動
+    if (c.klinePrice == null) c.klinePrice = c.price;
+    const prec = _okxPrecision[key];
+    c.price = prec != null ? parseFloat((+o).toFixed(prec)) : o;
+    c.pxLive = true; c.pxAt = _okxPricesAt; n++;
+  }
+  return n;
 }
 
 /* ---------- 幣安 API 端點（依序嘗試）---------- */
@@ -330,7 +411,7 @@ async function _okxGate() {
   return true;
 }
 
-async function okxApiFetch(path, params, timeoutMs = 8000) {
+async function okxApiFetch(path, params, timeoutMs = 8000, opts = null) {
   const qs = new URLSearchParams(params).toString();
   const candidates = [];
   // 直連連續失敗 3 次後不再嘗試（典型 CORS 封鎖），只走代理
@@ -342,7 +423,9 @@ async function okxApiFetch(path, params, timeoutMs = 8000) {
   }
   for (const c of candidates) {
     try {
-      if (!await _okxGate()) return null;   // 限速隊列已滿 → 交由呼叫端改走幣安
+      // priority：全市場報價這種「一輪一次」的請求不排在 K 線隊尾（排隊 8 秒＝拿到時已是舊價），也不因隊列滿被丟掉
+      if (opts && opts.priority) { _okxNextSlot = Math.max(_okxNextSlot, Date.now()) + OKX_MIN_GAP_MS; }
+      else if (!await _okxGate()) return null;   // 限速隊列已滿 → 交由呼叫端改走幣安
       const ctrl = new AbortController();
       const t = setTimeout(() => ctrl.abort(), timeoutMs);
       const r = await fetch(c.url, { signal: ctrl.signal });
@@ -549,7 +632,8 @@ async function fetchKlinesExec(symbol, interval, limit = 30) {
     const k = await fetchOkxKlines(symbol, interval, limit);
     if (k && k.length) { _klineCacheSet(ck, k); _klineSrcCount.okx++; return k; }
   }
-  const b = await fetchKlines(symbol, interval, limit);
+  // 退回幣安時也要搬到 OKX 價位空間（2026-12-16 前直接回傳幣安價：快速單的進場／止損會落在幣安價位）
+  const b = _alignRowsToOkx(symbol, await fetchKlines(symbol, interval, limit));
   if (b && b.length) { _klineCacheSet(ck, b); _klineSrcCount.binance++; }
   return b;
 }
@@ -560,10 +644,8 @@ function toOkxLevels(symbol, binanceRefPrice, obj, fields) {
   try {
     const ref = parseFloat(binanceRefPrice) || 0;
     if (!ref) return false;
-    const okx = _okxPrices[String(symbol).replace('/', '').toUpperCase()];
-    if (!okx || okx <= 0) return false;
-    const k = okx / ref;
-    if (!(k > 0.9 && k < 1.1)) return false;
+    const a = okxAlignK(symbol, ref); if (!a) return false;
+    const k = a.k;
     for (const f of fields) {
       const v = parseFloat(obj[f]);
       if (isFinite(v) && v > 0) obj[f] = v * k;
@@ -588,27 +670,7 @@ async function fetchKlinesSmart(symbol, interval, limit = 220, trackKey = null) 
      不需要在每個使用點各自換算（也就不會有換算遺漏或重複換算）。
      _okxPrices 由一個 tickers 請求取回全部幣種，成本極低。
      比例偏離 ±10% 視為資料異常，原樣不動以策安全。 */
-  const _alignToOkx = (rows) => {
-    try {
-      if (!rows || !rows.length) return rows;
-      const okx = _okxPrices[String(symbol).replace('/', '').toUpperCase()];
-      if (!okx || okx <= 0) return rows;                  // 該幣無 OKX 報價 → 維持幣安
-      const lastClose = parseFloat(rows[rows.length - 1][4]);
-      if (!(lastClose > 0)) return rows;
-      const k = okx / lastClose;
-      if (!(k > 0.9 && k < 1.1)) return rows;             // 比例異常 → 不動
-      if (Math.abs(k - 1) < 1e-9) return rows;
-      return rows.map(r => {
-        const o = r.slice();
-        o[1] = String(parseFloat(r[1]) * k);
-        o[2] = String(parseFloat(r[2]) * k);
-        o[3] = String(parseFloat(r[3]) * k);
-        o[4] = String(parseFloat(r[4]) * k);
-        o[7] = String((parseFloat(r[7]) || 0) * k);       // 計價幣成交額同步縮放
-        return o;
-      });
-    } catch(_e) { return rows; }
-  };
+  const _alignToOkx = (rows) => _alignRowsToOkx(symbol, rows);   // 見 okxAlignK（基差優先，2026-12-16）
   const _fin = (rows, src) => {
     if (rows) {
       const out = (src === 'binance') ? _alignToOkx(rows) : rows;
@@ -757,9 +819,13 @@ async function fetchAllFromBinance(timeframe) {
      同時更新 OKX 上架幣種表（未上架的幣直接走幣安，價格精度對齊 OKX） */
   if (typeof updateScanProgress === 'function') updateScanProgress(0);
   _bootStep('現貨價/幣種表');
+  // OKX 全市場報價與幣安現貨價同時抓（2026-12-16）：本輪 K 線對齊要用「這一刻」的基差，不是上一輪結束後的舊 OKX 價
+  let _spotAt = 0;
   const [spotPrices, quoteVols24] = await Promise.all([
-    fetchAllSpotPrices(), fetchAll24hQuoteVols(), fetchOkxSymbolSet().catch(() => null),
+    fetchAllSpotPrices().then(m => { _spotAt = Date.now(); return m; }), fetchAll24hQuoteVols(), fetchOkxSymbolSet().catch(() => null),
+    (typeof refreshOkxPrices === 'function' ? refreshOkxPrices().catch(() => null) : null),
   ]);
+  try { _bnBasisSample(spotPrices, _spotAt); } catch(_e) {}
 
   /* ── 清單自動同步 OKX 官方幣種表（每月一次；設定頁可手動觸發）──
      實體交易在 OKX：清單只保留官方上架的幣（含未來下架自動清除）。
@@ -900,7 +966,10 @@ async function fetchAllFromBinance(timeframe) {
           dayStruct:      daySig?.struct    || null,   // 日線擺動結構
         };
       } else {
-        const fallbackPrice = spotPrices[sym] || pair.p;
+        // K 線失敗的備援價：新鮮 OKX 報價 → 幣安現貨×基差 → 幣安現貨 → 清單價
+        const _bb = okxBasis(sym);
+        const fallbackPrice = (_okxPrices[sym] > 0 && Date.now() - _okxPricesAt <= BN_BASIS.freshMs) ? _okxPrices[sym]
+          : (spotPrices[sym] && _bb) ? spotPrices[sym] * _bb.r : (spotPrices[sym] || pair.p);
         results[idx] = {
           dataSrc: 'binance',
           onOkx: _okxSymbolSet ? _okxSymbolSet.has(sym) : null,

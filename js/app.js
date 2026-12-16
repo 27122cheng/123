@@ -105,6 +105,7 @@ const _scanFetchCache   = {};  // 掃描器補充抓取快取（5 分鐘 TTL，�
 let   _macroCache       = null;
 let   _positionsScanTimer = null;
 let   _bgScanTimer     = null;  // 持續背景掃描（每 30 秒，與頁面無關）
+let   _bgTickBusy      = false; // 背景輪進行中（等即時報價最多 9 秒，避免疊輪）
 let   _erScanTimer     = null;  // 極端反轉背景輪掃（台灣時間 00/06/12/18 每6小時更新 BTC/ETH）
 let   _erScanRunning   = false;
 
@@ -645,10 +646,9 @@ async function init() {
     state.data       = data;
     state.dataSource = source;
     _bootMark('K線完成' + (data && data.length ? `(${data.length}幣/${source})` : ''));
-    await _maybeFetchPionex();   // 一般單價格來源＝Pionex 時，先拿到報價再建單／監控
-    _bootMark('Pionex報價');
+    await _refreshLivePrices(data);   // OKX 即時價（快速單）＋ Pionex 報價（一般單）抓完、蓋上現價，才建單／監控
+    _bootMark('即時報價');
     state.filtered   = [...data];
-    if (!(Date.now() - (typeof _okxPricesAt !== "undefined" ? _okxPricesAt : 0) < 5e3)) refreshOkxPrices().catch(() => {});   // Pionex 模式剛配對抓過就不重抓
   } catch (e) {
     console.error('[init] fetchMarketData 失敗，使用空數據', e);
     state.data     = [];
@@ -834,16 +834,23 @@ function startRefreshCycle() {
 
   // 持續背景掃描：每 30 秒掃描所有幣種交易建議，與頁面無關
   clearInterval(_bgScanTimer);
+  /* 2026-12-16：背景輪先抓 OKX／Pionex 即時價並蓋到 state.data 的現價，再監控持倉與建單。
+     舊版用的是上一輪掃描的 coin.price（最舊可到一個掃描間隔＋掃描時間），Pionex 報價則非同步、本輪用不到；
+     快速單的出場也只在每輪掃描判一次——現在每 15 秒用 OKX 即時價判。 */
   _bgScanTimer = setInterval(() => {
-    if (!state.data || !state.data.length) return;
-    _maybeFetchPionex().catch(() => {});   // 背景輪：報價更新非同步，本輪用上一份（10 秒內）
-    withCreateLock("scanSignals", () => recordSignalsFromScan(state.data));
-    try { updateOpenTrades(state.data); } catch(e) {}
-    // 1m 插針驗證：補輪詢間隙的止損/止盈觸及（實體交易已掃損但頁面沒發現的根因）
-    verifyIntrabarHits().catch(e => console.warn('[wick-check]', e));
-    if (state.currentPage === 'positions') {
-      try { renderPositionsPage(); } catch(e) {}
-    }
+    if (!state.data || !state.data.length || _bgTickBusy) return;
+    _bgTickBusy = true;
+    (async () => {
+      try { if (!state.scanning) await _refreshLivePrices(state.data); } catch(_e) {}
+      withCreateLock("scanSignals", () => recordSignalsFromScan(state.data));
+      try { updateOpenTrades(state.data); } catch(e) {}
+      try { if (!state.scanning) updateScalpTrades(state.data); } catch(e) {}
+      // 1m 插針驗證：補輪詢間隙的止損/止盈觸及（實體交易已掃損但頁面沒發現的根因）
+      verifyIntrabarHits().catch(e => console.warn('[wick-check]', e));
+      if (state.currentPage === 'positions') {
+        try { renderPositionsPage(); } catch(e) {}
+      }
+    })().finally(() => { _bgTickBusy = false; });
   }, 15000);
 
   // 極端反轉背景輪掃：台灣時間 00/06/12/18 時（UTC 16/22/04/10）每 6 小時更新 BTC/ETH
@@ -925,8 +932,7 @@ async function _runRefreshTick(secs) {
     // 資料取得成功，後續渲染步驟各自保護
     state.data       = data;
     state.dataSource = source;
-    await _maybeFetchPionex();   // 一般單價格來源＝Pionex 時，先拿到報價再建單／監控
-    if (!(Date.now() - (typeof _okxPricesAt !== "undefined" ? _okxPricesAt : 0) < 5e3)) refreshOkxPrices().catch(() => {});   // Pionex 模式剛配對抓過就不重抓
+    await _refreshLivePrices(data);   // OKX 即時價（快速單）＋ Pionex 報價（一般單）抓完、蓋上現價，才建單／監控
     hideScanBar();
     /* 背景分頁不畫畫面（2026-10-22）：沒人在看時每輪重建幾千個 DOM 節點是純浪費，也是主機長時間運行
        的記憶體與主執行緒負擔；切回前景時補畫一次。資料處理（建單、監控、通知）照常。 */
@@ -1670,7 +1676,9 @@ function updateDataSrcBadge() {
     _missing = loadPairs().map(x => x.s.replace('/', ''))
       .filter(sym => !(typeof _okxPrices !== 'undefined' && _okxPrices[sym] > 0));
   } catch(_e) {}
-  const detail = (_ph ? `OKX 即時報價：${_ph.count} 個幣種（K 線價格已對齊 OKX）\n`
+  let _lv = '';
+  try { if (_livePxStat && _livePxStat.at) _lv = `現價：${_livePxStat.stamped}/${_livePxStat.total} 個幣已換成 OKX 即時價（報價 ${_livePxStat.okxAgeMs != null ? Math.round(_livePxStat.okxAgeMs / 1000) + ' 秒' : '—'}前${_livePxStat.err ? '，' + _livePxStat.err : ''}）\n`; } catch(_e) {}
+  const detail = _lv + (_ph ? `OKX 即時報價：${_ph.count} 個幣種（K 線以幣安÷OKX 基差對齊）\n`
                       + (_missing.length ? `⚠️ 清單中 ${_missing.length} 個幣無 OKX 報價，仍為幣安價：`
                           + `${_missing.slice(0, 8).join('、')}${_missing.length > 8 ? '…' : ''}\n`
                           + `　可到設定頁按「🔄 同步 OKX 合約幣種表」清理\n` : '')
@@ -14972,6 +14980,23 @@ async function pionexTestNow() {
   try { renderPionexStatus(); } catch(_e) {}
   try { showToast('Pionex 報價已重新抓取', 'info'); } catch(_e) {}
 }
+/* ── 掃描後的即時報價（2026-12-16，使用者回報「即時幣價有時不正確、一般單沒對齊 Pionex、快速單沒對齊 OKX」）──
+   舊流程：掃描結束 → 只有 Pionex 模式才「等」報價；OKX 報價 fire-and-forget（建單、監控都不等它），
+   而且掃描用的 coin.price 是 K 線最後收盤＝抓 K 線那一刻、再用上一輪的舊 OKX 價對齊——幾十秒到幾分鐘前的價。
+   新流程：一定「等」OKX 全市場即時價（最多 9 秒），Pionex 模式同時抓 Pionex（兩份同時刻才能配對成基差），
+   再把每個幣的 coin.price 換成剛抓到的 OKX 價（api.js stampLiveOkxPrices）。
+   快速單在 OKX 成交判定、一般單換算到 Pionex（_coinForMain／_mainPx）都以這個現價為起點。 */
+let _livePxStat = { at: 0, stamped: 0, total: 0, okxAgeMs: null, err: '' };
+async function _refreshLivePrices(data) {
+  const jobs = [typeof refreshOkxPrices === 'function' ? refreshOkxPrices().catch(() => null) : null];
+  if (mainPriceSrc().startsWith('pionex') && typeof fetchPionexPrices === 'function') jobs.push(fetchPionexPrices().catch(() => null));
+  try { await Promise.race([Promise.all(jobs), new Promise(r => setTimeout(r, 9000))]); } catch(_e) {}
+  let n = 0; try { if (typeof stampLiveOkxPrices === 'function') n = stampLiveOkxPrices(data); } catch(_e) {}
+  const oAt = (typeof _okxPricesAt !== 'undefined') ? _okxPricesAt : 0;
+  _livePxStat = { at: Date.now(), stamped: n, total: Array.isArray(data) ? data.length : 0, okxAgeMs: oAt ? Date.now() - oAt : null,
+    err: (typeof _okxPricesErr !== 'undefined' && _okxPricesErr) || '' };
+  return n;
+}
 async function _maybeFetchPionex() {
   if (!mainPriceSrc().startsWith('pionex') || typeof fetchPionexPrices !== 'function') return;
   // 與 OKX 永續快照「同時」抓：兩份快照時間差在 20 秒內才能配對成基差樣本（見 api.js PX_BASIS）
@@ -15224,7 +15249,7 @@ const ROT_REGIME_LABEL = {
 /* ── 版本更新偵測 ────────────────────────────────────────────────
    長開分頁跑的是載入時的舊代碼，部署新版後不重新整理不會生效。
    每 30 分鐘抓一次 index.html 比對 app.js 版本參數，發現新版提示重新整理（每版只提示一次）。 */
-const APP_VERSION = '20260823t';  // 需與 index.html 的 app.js?v= 參數同步
+const APP_VERSION = '20260823u';  // 需與 index.html 的 app.js?v= 參數同步
 let _verNotified = '';
 /* 版本檢查升級為「自動更新」（2026-08）：偵測到新版先提示；頁面一轉入背景
    （切分頁/回主畫面）就自動重載套用——不打斷正在看盤的人，但保證下次
