@@ -889,7 +889,9 @@ async function fetchAllFromBinance(timeframe) {
               const lvl = dir === 'bull' ? hh : ll;
               const after = h1Raw.slice(j + 1);   // 突破棒之後（含形成中）
               const touched = after.some(b => dir === 'bull' ? parseFloat(b[3]) <= lvl : parseFloat(b[2]) >= lvl);
-              if (!touched) h1Rt = { dir, lvl, atr: h1Atr, t: h1Raw[j][0], age: n - 1 - j, expiresAt: h1Raw[j][0] + 13 * 3600e3 };
+              // ext＝突破棒收盤離突破位幾個 ATR（2026-12-16 bt12：<0.14 ATR 的「勉強收過」回踩單 +0.01R，≥0.14 為 +0.16R）
+              if (!touched) h1Rt = { dir, lvl, atr: h1Atr, ext: h1Atr > 0 ? +((dir === 'bull' ? c - lvl : lvl - c) / h1Atr).toFixed(3) : null,
+                t: h1Raw[j][0], age: n - 1 - j, expiresAt: h1Raw[j][0] + 13 * 3600e3 };
               break;   // 只看最新一次突破；它已被回踩過就不往前找舊的
             }
             return { h1Brk, h1Atr, h1Rt };

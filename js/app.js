@@ -14829,6 +14829,12 @@ function mainPriceSrc() { try { const v = loadSettings().mainPriceSrc; return (v
      高勝率（p≥0.65 或 RSI 順向過熱）＋1R 出 50%：15m 勝率 70～73%、+0.45～0.52R、回撤 9～12R（≈5～7%）；1H 70%、+0.51R、8R
      平衡（不分層）＋1R 出 50%：勝率 67%、+0.38R、回撤 32R（≈19%）
    勝率天花板在 1R 止盈一下約 70～73%；要 80% 得把止盈一拉到 0.5R（每筆少 0.1R），使用者選擇不要。 */
+/* 1H 突破回踩的突破力度門檻（2026-12-16，backtest/bt12.mjs，177 天 19 幣誠實成交）：
+   突破棒收盤離突破位 ÷ 1H ATR。線上實際會發的單（硬門＋高勝率門檻）553 筆：
+     全部 +0.118R 勝率 58.0% 回撤 32R；≥0.14 ATR 389 筆 +0.162R 勝率 60.9% 回撤 19R（三分段 +0.14／+0.03／+0.32 全為正）；
+     被擋的 <0.14 ATR 164 筆 +0.013R 勝率 51%。前後半段（9/23 為界）方向一致：低三分之一 −0.06／0.00、高三分之一 +0.23／+0.16。
+   約擋掉三成的回踩單。 */
+const H1RT_MIN_EXT = 0.14;
 const MAIN_EXIT_PLANS = {
   high:     { tp1R: 1.0, tp2R: 4.0, tp1Frac: 0.5, tp1LockR: 0.3, trailGiveR: 0.5, pMin: 0.65, label: '高勝率' },
   balanced: { tp1R: 1.0, tp2R: 4.0, tp1Frac: 0.5, tp1LockR: 0.3, trailGiveR: 0.5, pMin: null, label: '平衡' },
@@ -15218,7 +15224,7 @@ const ROT_REGIME_LABEL = {
 /* ── 版本更新偵測 ────────────────────────────────────────────────
    長開分頁跑的是載入時的舊代碼，部署新版後不重新整理不會生效。
    每 30 分鐘抓一次 index.html 比對 app.js 版本參數，發現新版提示重新整理（每版只提示一次）。 */
-const APP_VERSION = '20260823s';  // 需與 index.html 的 app.js?v= 參數同步
+const APP_VERSION = '20260823t';  // 需與 index.html 的 app.js?v= 參數同步
 let _verNotified = '';
 /* 版本檢查升級為「自動更新」（2026-08）：偵測到新版先提示；頁面一轉入背景
    （切分頁/回主畫面）就自動重載套用——不打斷正在看盤的人，但保證下次
@@ -27190,9 +27196,11 @@ function computeSimpleSetup(coin, isLong) {
       if (_rt && _rt.lvl > 0 && _rt.atr > 0 && _h4Aligned && (isLong ? _rt.dir === 'bull' : _rt.dir === 'bear')
           && (!(_rt.expiresAt > 0) || Date.now() < _rt.expiresAt)) {
         const _rDist = (isLong ? price - _rt.lvl : _rt.lvl - price) / price;   // 仍在突破位外側（未回踩）才掛
-        if (_rDist > 0 && _rDist <= 0.03)
+        // 突破力度（2026-12-16 bt12）：突破棒收盤只比突破位多不到 H1RT_MIN_EXT 個 ATR＝勉強收過，不掛（ext 缺值時不擋）
+        const _rtExtOk = !Number.isFinite(_rt.ext) || _rt.ext >= H1RT_MIN_EXT;
+        if (_rDist > 0 && _rDist <= 0.03 && _rtExtOk)
           _cands.push({ v: +(+_rt.lvl).toPrecision(9), tag: 'h1retest', score: 6, retest: true, h1: true, expiresAt: _rt.expiresAt || null,
-            ev: [`1H 收盤突破 ${H1_BRK_LOOKBACK} 根${isLong ? '高點' : '低點'}後回踩突破位 $${(+_rt.lvl).toPrecision(5).replace(/\.?0+$/, '')}（4H 同向，限價等回踩）`] });
+            ev: [`1H 收盤突破 ${H1_BRK_LOOKBACK} 根${isLong ? '高點' : '低點'}${Number.isFinite(_rt.ext) ? `（收盤超出 ${_rt.ext.toFixed(2)}×ATR）` : ''}後回踩突破位 $${(+_rt.lvl).toPrecision(5).replace(/\.?0+$/, '')}（4H 同向，限價等回踩）`] });
       }
     }
     /* ── ICT 進階候選（2026-09-02）────────────────────────────────
