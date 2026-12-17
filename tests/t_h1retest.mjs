@@ -16,16 +16,16 @@ const r = await p.evaluate(() => {
     signal15m: 'bull', h1Signal: 'bull', h4Signal: 'bull', dailySignal: 'bull', weeklySignal: 'bull', h4SwingHigh: 108, h4SwingLow: 96.2, h4Rsi: 58, h1Rsi: 57, h4Adx: 26,
     wickSupports: [{ level: 97.5, wicks: 3 }], wickResistances: [{ level: 105.2, wicks: 4 }], ...extra });
   const exp = Date.now() + 8 * 3600e3;
-  const s1 = computeSimpleSetup(mk({ h1Rt: { dir: 'bull', lvl: 98.6, atr: 0.9, t: Date.now() - 5 * 3600e3, age: 3, expiresAt: exp }, h1Atr: 0.9 }), true);
+  const s1 = computeSimpleSetup(mk({ h1Rt: { dir: 'bull', lvl: 99.4, atr: 0.9, t: Date.now() - 5 * 3600e3, age: 3, expiresAt: exp }, h1Atr: 0.9 }), true);
   const s2 = computeSimpleSetup(mk({ h1Brk: { dir: 'bull', lvl: 100.4, atr: 0.9, t: Date.now() - 2 * 3600e3, age: 1 }, h1Atr: 0.9 }), true);
   const s3 = computeSimpleSetup(mk({ h1Rt: { dir: 'bull', lvl: 95.5, atr: 0.9, expiresAt: exp }, h1Atr: 0.9 }), true);
-  const s4 = computeSimpleSetup(mk({ h1Rt: { dir: 'bull', lvl: 98.6, atr: 0.9, expiresAt: Date.now() - 1 }, h1Atr: 0.9 }), true);
+  const s4 = computeSimpleSetup(mk({ h1Rt: { dir: 'bull', lvl: 99.4, atr: 0.9, expiresAt: Date.now() - 1 }, h1Atr: 0.9 }), true);
   // ④ Pionex 換算
   const st = loadSettings(); st.mainPriceSrc = 'pionex_perp'; saveSettings(st);
   for (const k of Object.keys(_pxBasis.perp)) delete _pxBasis.perp[k];
   const t0 = Date.now() - 3 * 60e3;
   for (let i = 0; i < 4; i++) { const t = t0 + i * 30e3; _okxPrices['RTUSDT'] = 100; _okxPricesAt = t; _pionexPx = { at: t, snapAt: t, prices: {}, perp: { 'RT/USDT': 101 } }; _pxBasisSample(); }
-  const cv = _coinForMain(mk({ h1Rt: { dir: 'bull', lvl: 98.6, atr: 0.9, expiresAt: exp }, h1Brk: { dir: 'bull', lvl: 98.6, atr: 0.9 }, h1Atr: 0.9 }));
+  const cv = _coinForMain(mk({ h1Rt: { dir: 'bull', lvl: 99.4, atr: 0.9, expiresAt: exp }, h1Brk: { dir: 'bull', lvl: 99.4, atr: 0.9 }, h1Atr: 0.9 }));
   st.mainPriceSrc = 'okx'; saveSettings(st);
   return {
     s1: s1 && { tag: s1.entryTag, entry: +s1.entry, mode: s1.entryMode, vu: s1.entryValidUntil, frac: s1.tp1FracPlan, sl: +s1.sl, slTag: s1.slTag, exp },
@@ -44,11 +44,11 @@ const r5 = await p.evaluate(() => {
   return { a: g('a')?.status, b: g('b')?.status, bWhy: g('b')?.cancelReason || '' };
 });
 const ok = [
-  ['① h1retest：進場＝突破位、限價、有效期、固定 R 出場', r.s1 && r.s1.tag === 'h1retest' && Math.abs(r.s1.entry - 98.6) < 1e-6 && r.s1.mode === 'limit' && r.s1.vu === r.s1.exp && r.s1.frac > 0 && r.s1.slTag === 'h1retest' && (r.s1.entry - r.s1.sl) / r.s1.entry >= 0.0099],
+  ['① h1retest：進場＝突破位、限價、有效期、固定 R 出場', r.s1 && r.s1.tag === 'h1retest' && Math.abs(r.s1.entry - 99.4) < 1e-6 && r.s1.mode === 'limit' && r.s1.vu === r.s1.exp && r.s1.frac > 0 && r.s1.slTag === 'h1retest' && (r.s1.entry - r.s1.sl) / r.s1.entry >= 0.0099],
   ['② 追價停損單停用（無 h1break）', r.s2tag !== 'h1break' && r.s2tag !== 'stopbreak'],
   ['③ 離現價 >3% 不用 h1retest', r.s3tag !== 'h1retest'],
   ['③ 已過有效期不用 h1retest', r.s4tag !== 'h1retest'],
-  ['④ Pionex 換算 h1Rt／h1Brk／h1Atr', Math.abs(r.cv.rt - 98.6 * 1.01) < 1e-6 && Math.abs(r.cv.rta - 0.909) < 1e-6 && Math.abs(r.cv.brk - 98.6 * 1.01) < 1e-6 && Math.abs(r.cv.a - 0.909) < 1e-6],
+  ['④ Pionex 換算 h1Rt／h1Brk／h1Atr', Math.abs(r.cv.rt - 99.4 * 1.01) < 1e-6 && Math.abs(r.cv.rta - 0.909) < 1e-6 && Math.abs(r.cv.brk - 99.4 * 1.01) < 1e-6 && Math.abs(r.cv.a - 0.909) < 1e-6],
   ['⑤ 有效期內 6 小時仍掛單；過期才作廢', r5.a === 'pending' && r5.b === 'expired'],
   ['無頁面錯誤', errs.length === 0],
 ];

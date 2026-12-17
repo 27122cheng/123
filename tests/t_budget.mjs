@@ -11,7 +11,7 @@ const MK = `(s, score) => ({
   dayStruct: { dir: 'up', hh: true, hl: true, lastHigh: 110, lastLow: 94, r2: 0.7, pivots: 6 }, h4Struct: { dir: 'up', hh: true, hl: true, lastHigh: 108, lastLow: 96, r2: 0.6, pivots: 5 },
   struct15: { dir: 'up', pivots: 5 }, nakedK: { tags: ['多頭吞噬'], bullEngulf: true }, wickSupports: [97.5, 96.8], wickResistances: [105.2, 107.5],
   // 2026-12-14：追價停損單停用，一般單 1H 突破改回踩限價 → 夾具帶 h1Rt（突破位 98.6、未回踩、12 小時內有效）
-  h1Rt: { dir: 'bull', lvl: 98.6, atr: 0.9, expiresAt: Date.now() + 8 * 3600e3 }, h1Atr: 0.9,
+  h1Rt: { dir: 'bull', lvl: 99.4, atr: 0.9, expiresAt: Date.now() + 8 * 3600e3 }, h1Atr: 0.9,
   derivData: { fundingRate: -0.0003, takerBuySell: 1.12, topLongRatio: 0.58, openInterest: 5e7 } })`;
 const SETUP = `() => {
   isSignalMaster = () => true; computeKillZone = () => ({ quality: 'high', zone: 'london', label: '倫敦盤' });

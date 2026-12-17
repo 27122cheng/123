@@ -13,8 +13,8 @@ const r = await p.evaluate(() => {
     ema20: '99.2', ema50: '98', ema200: '93', bb: { upper: 103.5, lower: 96.5, mid: 100, middle: 100, width: 7 },
     signal15m: 'bull', h1Signal: 'bull', h4Signal: 'bull', dailySignal: 'bull', weeklySignal: 'bull', h4SwingHigh: 108, h4SwingLow: 96.2, h4Rsi: 58, h1Rsi: 57, h4Adx: 26,
     wickSupports: [{ level: 97.5, wicks: 3 }], wickResistances: [{ level: 105.2, wicks: 4 }], h1Atr: 0.9, ...extra });
-  const s = computeSimpleSetup(mk({ h1Rt: { dir: 'bull', lvl: 98.6, atr: 0.9, ext: 0.5, t: Date.now() - 5 * 3600e3, age: 3, expiresAt: Date.now() + 8 * 3600e3 } }), true);
-  const s2 = computeSimpleSetup(mk({ atr: 0.5, h1Rt: { dir: 'bull', lvl: 98.6, atr: 0.9, ext: 0.5, t: Date.now() - 5 * 3600e3, age: 3, expiresAt: Date.now() + 8 * 3600e3 } }), true);
+  const s = computeSimpleSetup(mk({ h1Rt: { dir: 'bull', lvl: 99.4, atr: 0.9, ext: 0.5, t: Date.now() - 5 * 3600e3, age: 3, expiresAt: Date.now() + 8 * 3600e3 } }), true);
+  const s2 = computeSimpleSetup(mk({ atr: 0.5, h1Rt: { dir: 'bull', lvl: 99.4, atr: 0.9, ext: 0.5, t: Date.now() - 5 * 3600e3, age: 3, expiresAt: Date.now() + 8 * 3600e3 } }), true);
   const out = { slDist2: s2 && s2.entryTag === 'h1retest' ? +(+s2.entry - +s2.sl).toFixed(6) : null, tag: s.entryTag, entry: +s.entry, sl: +s.sl, tp1: +s.tp1, tp2: +s.tp2, frac: s.tp1FracPlan, lock: s.tp1LockRPlan, give: s.trailGiveRPlan, why: s.tp1Reason || '' };
   // ② 監控
   const now = Date.now(); const E = 100, SL = 98.7, R = 1.3;

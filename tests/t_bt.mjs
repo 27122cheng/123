@@ -12,7 +12,7 @@ const MK = `(s, score) => ({
   dayStruct: { dir: 'up', hh: true, hl: true, lastHigh: 110, lastLow: 94, r2: 0.7, pivots: 6 }, h4Struct: { dir: 'up', hh: true, hl: true, lastHigh: 108, lastLow: 96, r2: 0.6, pivots: 5 },
   struct15: { dir: 'up', pivots: 5 }, nakedK: { tags: ['多頭吞噬'], bullEngulf: true }, wickSupports: [97.5, 96.8], wickResistances: [105.2, 107.5],
   // 2026-12-14：追價停損單停用，一般單 1H 突破改回踩限價 → 夾具帶 h1Rt（突破位 98.6、未回踩、12 小時內有效）
-  h1Rt: { dir: 'bull', lvl: 98.6, atr: 0.9, expiresAt: Date.now() + 8 * 3600e3 }, h1Atr: 0.9,
+  h1Rt: { dir: 'bull', lvl: 99.4, atr: 0.9, expiresAt: Date.now() + 8 * 3600e3 }, h1Atr: 0.9,
   derivData: { fundingRate: -0.0003, takerBuySell: 1.12, topLongRatio: 0.58, openInterest: 5e7 } })`;
 const gate = await p.evaluate(async (mk) => {
   const mkCoin = (0, eval)('(' + mk + ')');
@@ -166,7 +166,7 @@ const bp = await p.evaluate(async (mk) => {
   localStorage.setItem(TRADE_LOG_KEY, '[]'); localStorage.removeItem('csp_scan_funnel'); localStorage.removeItem(SIGNAL_LEDGER_KEY); localStorage.removeItem(CANCEL_COOLDOWN_KEY);
   _tlogRaw = null; _tlogArr = null; invalidateLearnCache?.(); _sigEvCache = {}; _sigEvCacheTs = 0; _condCache = null; _condCacheTs = 0;
   { const st = loadSettings(); st.mainMode = 'balanced'; saveSettings(st); }   // 平衡模式：不分層，才看得到軟門 ×0.8
-  const btc = mkCoin('BTC/USDT', 62); btc.dailySignal = 'neutral'; const al = mkCoin('PB/USDT', 74); al.change24h = 4.5; al.h4Adx = 21; al.h1Rsi = 25; al.atr = 0.8;
+  const btc = mkCoin('BTC/USDT', 62); btc.dailySignal = 'neutral'; const al = mkCoin('PB/USDT', 74); al.change24h = 4.5; al.h4Adx = 25; al.h1Rsi = 25; al.atr = 0.8;
   state.data = [btc, al]; for (const c of state.data) _scanFetchCache[c.symbol] = { ts: now, deriv: c.derivData, whale: null };
   updateMarketContext(state.data); _btcD1Dir = 'neutral'; _rsRank = { 'PB/USDT': 0 }; _marketBreadth = 0.5; _regimeCache = { at: Date.now(), key: 'bull_hv', dir: 'bull', vol: 'hv', label: '趨勢多/高波動' };
   await recordSignalsFromScan(state.data);
@@ -193,7 +193,7 @@ const tier = await p.evaluate(async (mk) => {
     _macroCache = { fg: { value: '58' }, btcDominance: 50, marketCapChange: 1.5 }; _macroCacheAt = now;
     localStorage.setItem(TRADE_LOG_KEY, '[]'); localStorage.removeItem('csp_scan_funnel'); localStorage.removeItem(SIGNAL_LEDGER_KEY); localStorage.removeItem(CANCEL_COOLDOWN_KEY);
     _tlogRaw = null; _tlogArr = null; invalidateLearnCache?.(); _sigEvCache = {}; _sigEvCacheTs = 0; _condCache = null; _condCacheTs = 0; _btCalibCache = null;
-    const btc = mkCoin('BTC/USDT', 62); btc.dailySignal = btcD; const al = mkCoin('TR/USDT', 74); al.change24h = 4.5; al.h4Adx = 21; al.h1Rsi = h1Rsi; al.atr = atr;
+    const btc = mkCoin('BTC/USDT', 62); btc.dailySignal = btcD; const al = mkCoin('TR/USDT', 74); al.change24h = 4.5; al.h4Adx = 25; al.h1Rsi = h1Rsi; al.atr = atr;
     state.data = [btc, al]; for (const c of state.data) _scanFetchCache[c.symbol] = { ts: now, deriv: c.derivData, whale: null };
     updateMarketContext(state.data); _btcD1Dir = btcD; _rsRank = { 'TR/USDT': rs }; _marketBreadth = 0.5; _regimeCache = { at: Date.now(), key: 'bull_hv', dir: 'bull', vol: 'hv', label: '趨勢多/高波動' };
     delete _tradeSetupCache['TR/USDT']; const pr = computeSimpleSetup(_coinForMain(al), true).btProb;

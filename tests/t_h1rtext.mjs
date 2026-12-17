@@ -14,7 +14,7 @@ const r = await p.evaluate(() => {
     ema20: '99.2', ema50: '98', ema200: '93', bb: { upper: 103.5, lower: 96.5, mid: 100, middle: 100, width: 7 },
     signal15m: 'bull', h1Signal: 'bull', h4Signal: 'bull', dailySignal: 'bull', weeklySignal: 'bull', h4SwingHigh: 108, h4SwingLow: 96.2, h4Rsi: 58, h1Rsi: 57, h4Adx: 26,
     wickSupports: [{ level: 97.5, wicks: 3 }], wickResistances: [{ level: 105.2, wicks: 4 }], h1Atr: 0.9, ...extra });
-  const rt = ext => ({ h1Rt: { dir: 'bull', lvl: 98.6, atr: 0.9, ext, t: Date.now() - 5 * 3600e3, age: 3, expiresAt: Date.now() + 8 * 3600e3 } });
+  const rt = ext => ({ h1Rt: { dir: 'bull', lvl: 99.4, atr: 0.9, ext, t: Date.now() - 5 * 3600e3, age: 3, expiresAt: Date.now() + 8 * 3600e3 } });
   const s = x => { const o = computeSimpleSetup(mk(x), true); return o && { tag: o.entryTag, ev: JSON.stringify(o.entryEvidence || o.entryEv || o.evidence || o) }; };
   return { weak: s(rt(0.05)), strong: s(rt(0.3)), none: s(rt(undefined)), k: H1RT_MIN_EXT };
 });
