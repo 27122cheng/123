@@ -69,7 +69,7 @@ function gen(look = 12) {
         if (isLong ? fill <= lvl - A[i] : fill >= lvl + A[i]) continue;
         const ts = b[i][0] + TFMS['1H'];
         const row = { sym, isLong, c, t: b[k][0], ts, wait: k - i, pre, ext0: s * (b[i][4] - lvl) / A[i], ext0R: s * (b[i][4] - lvl) / R, dist,
-          r: sim(b, k, isLong, fill, A[i]) };
+          r: sim(b, k, isLong, fill, A[i]), x: { b, k, fill, A: A[i] } };
         row.rv = rev15(sym, isLong, ts, lvl);
         out.push(row);
       }
