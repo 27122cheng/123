@@ -12739,8 +12739,11 @@ function tradeFeasibility() {
       { label: '止盈一 1.0R（無候選 fallback）＋止盈二 1.5R', t1: 1.0, t2: SIMPLE_TP2_MIN_R },
       { label: '止盈一 1.0R＋止盈二 2.0R（雙週期同向的候選門檻）', t1: 1.0, t2: 2.0 },
       { label: '止盈一 1.0R＋止盈二 2.5R（無候選 fallback）', t1: 1.0, t2: 2.5 },
+      // 線上實際的一般單（2026-12-16 起）：1H 突破回踩專用出場——止盈一 0.4R 出 30%、尾倉 4R
+      { label: `1H 突破回踩（線上主力）：止盈一 ${H1RT_EXIT_PLAN.tp1R}R 出 ${Math.round(H1RT_EXIT_PLAN.tp1Frac * 100)}%＋尾倉 ${H1RT_EXIT_PLAN.tp2R}R`, t1: H1RT_EXIT_PLAN.tp1R, t2: H1RT_EXIT_PLAN.tp2R, frac: H1RT_EXIT_PLAN.tp1Frac },
     ].map(r => {
-      const blend = +(TP1_EXIT_FRAC * r.t1 + (1 - TP1_EXIT_FRAC) * r.t2).toFixed(2);
+      const _fr = r.frac != null ? r.frac : TP1_EXIT_FRAC;
+      const blend = +(_fr * r.t1 + (1 - _fr) * r.t2).toFixed(2);
       return { ...r, blend, pass: blend >= g.minRR };
     });
     const deadRegimes = regimes.filter(r => !r.pass);
@@ -12828,6 +12831,31 @@ function tradeFeasibility() {
             + `最後一次 ${new Date(last.at).toLocaleString('zh-TW')} ${last.s} — ${last.why}` });
       }
     } catch(_e) {}
+
+    /* ⑨～⑬ 使用條件（2026-12-25）：會不會「條件都對、但這台根本不發」——主機身分、雲端金鑰、閒置停發、價格來源、目前的一般單模型 */
+    try {
+      const br = signalMasterBlockReason();
+      if (_cloudKeyBad) out.blocking.push({ name: '雲端寫入金鑰', detail: '雲端已設 MASTER_KEY，本裝置沒填或填錯 → 無法接手訊號主機（設定 → 雲端同步 → 🔑 雲端寫入金鑰）' });
+      if (isSignalMaster()) out.ok.push({ name: '訊號主機', detail: `本裝置會建單與發送（${_cloudOk ? '雲端仲裁' : '單機模式：只協調同瀏覽器分頁'}）` });
+      else out.blocking.push({ name: '訊號主機', detail: br ? `${br.why}；${_escNews(br.fix)}` : '本裝置不是訊號主機' });
+      const idle = deviceIdleState();
+      if (!idle.idle && idle.hours > 0) out.ok.push({ name: '閒置停發', detail: `無操作 ${idle.hours} 小時後自動停發（主機電腦建議設 0）` });
+    } catch(_e) {}
+    try {
+      const src = mainPriceSrc();
+      if (src === 'okx') out.ok.push({ name: '一般單價格來源', detail: 'OKX（若實際在 Pionex 下單，設定頁改成 Pionex，價位才會對齊）' });
+      else {
+        const kind = src === 'pionex_perp' ? 'perp' : 'spot';
+        const n = (state.data || []).slice(0, 30).filter(c => { try { return !!pionexBasis(c.symbol, kind); } catch(_e) { return false; } }).length;
+        (n > 0 ? out.ok : out.warnings).push({ name: '一般單價格來源', detail: `Pionex ${kind === 'perp' ? '合約' : '現貨'}：前 30 個幣中 ${n} 個已有基差樣本${n ? '' : '——還沒有，價位暫時退回 OKX，單上會寫明'}` });
+      }
+    } catch(_e) {}
+    try {
+      const cal = mainCalendarSoft(true);
+      out.ok.push({ name: '一般單模型', detail: `1H 突破回踩限價（4H ADX ≥ ${MAIN_H4_ADX_MIN}、順 BTC 日線、突破延伸 ≥ ${H1RT_MIN_EXT} ATR、飛越 ${H1RT_FLY_R}R 取消；止損 ${H1RT_EXIT_PLAN.slMult}×ATR、止盈一 ${H1RT_EXIT_PLAN.tp1R}R）`
+        + `；軟門：POC 持平 ×${MP_FLAT_MULT}、週末做多 ×${MAIN_WKEND_LONG_MULT}${cal.length ? '（<b>現在是週末，做多會縮倉</b>）' : ''}；同向上限有效，突破回踩不受 20 分鐘間隔限制` });
+    } catch(_e) {}
+    try { out.ok.push({ name: '快速單', detail: (SCALP_CFG && SCALP_CFG.paperUntilProven) ? '觀察模式：只記紙上單、不發實單通知，等實測期望轉正' : '實單模式' }); } catch(_e) {}
 
     // ⑧ 最近一輪掃描的淘汰漏斗
     try {
@@ -13972,6 +14000,7 @@ async function refreshCloudMaster() {
     }
     _cloudOk = true; _cloudReason = '';
     _cloudMaster = j.master || null;
+    if (_cloudMaster) _cloudMaster = { ..._cloudMaster, ua: String(_cloudMaster.ua || '').replace(/[<>"'&`]/g, '').slice(0, 80) };   // 入口再洗一次（舊後端／中間人回來的資料）
     /* ── 自動仲裁（2026-08-26 使用者實案：ACH 同一分鐘收到兩台裝置各發
        一次的進場訊號）：雲端仲裁原本要使用者手動按「設為訊號主機」才
        生效——沒按過的話 isSignalMaster 對每台裝置都回 true，手機＋電腦
@@ -14031,7 +14060,15 @@ async function claimSignalMaster() {
       body: JSON.stringify({ id: _TAB_ID, ua: info.ua }),
     });
     const j = await r.json().catch(() => null);
+    /* 2026-12-25：雲端設了 MASTER_KEY 但本裝置金鑰不符 → 401。舊版會落到下面「單機模式已設為主機」並把 _cloudOk 設 false，
+       於是本裝置在下一次 GET（≤30 秒）前自認主機，與真正的主機同時發訊號。現在：雲端狀態不動、明確提示金鑰不符 */
+    if (r.status === 401) {
+      _cloudKeyBad = true; renderSignalMasterStatus();
+      showToast('🔑 無法接手訊號主機：雲端已設寫入金鑰，本裝置沒填或填錯（設定 → 雲端寫入金鑰）', 'error');
+      return;
+    }
     if (j && j.ok === true) {
+      _cloudKeyBad = false;
       _cloudOk = true; _cloudReason = ''; _cloudMaster = j.master || info;
       renderSignalMasterStatus();
       showToast('✅ 已設為訊號主機（雲端同步，所有裝置僅此一台發送）', 'success');
@@ -14116,7 +14153,7 @@ function signalMasterBlockReason() {
                fix: '到設定頁把該開關打開（多台裝置時請只留一台開啟）' };
     }
     if (_cloudOk && _cloudMaster && _cloudMaster.id && _cloudMaster.id !== _TAB_ID) {
-      return { why: `雲端訊號主機是另一台裝置（${_cloudMaster.ua || '—'}）`,
+      return { why: `雲端訊號主機是另一台裝置（${_escNews(_cloudMaster.ua || '—')}）`,   // 會進 innerHTML（持倉頁、主機精簡面板）→ 跳脫
                fix: '若要改由本裝置發送，請按下方按鈕接手' , canClaim: true };
     }
     const m = getSignalMasterInfo();
@@ -14912,6 +14949,20 @@ const MAIN_H4_ADX_MIN = 25;
    → 縮倉 ×0.5（不擋：做空那側仍是正期望 +0.18R）。其餘輪廓特徵（形態、LVN、裸 POC、平頂、尾部、趨勢日）
    回測不穩定，只做分析顯示＋實驗室特徵，等實盤樣本證實再由實驗室自動套用管線處理。 */
 const MP_FLAT_MULT = 0.5;
+/* 週末做多 ×0.5（2026-12-25，backtest/bt19.mjs）：線上一般單週末（UTC 六日）做多 43 筆 −0.47R（前後半段 −0.47／−0.45），
+   平日做多 +0.27R；放寬組合（ADX≥20）同樣是週末做多 −0.11R、前後半段都負。週末做空正常（+0.27R）→ 只動做多、縮倉不擋。
+   「週末整體」與「星期幾」在放寬組合裡不成立（雜訊），不做。 */
+const MAIN_WKEND_LONG_MULT = 0.5;
+function mainCalendarSoft(isLong, now) {
+  const d = new Date(now || Date.now()).getUTCDay();
+  return (isLong && (d === 0 || d === 6)) ? [{ reason: '週末做多（UTC 六日；bt19：−0.47R vs 平日 +0.27R，前後半段都負）', mult: MAIN_WKEND_LONG_MULT }] : [];
+}
+/* 一般單軟門（警報路徑用，與掃描同標準）：回傳 { mult, gates }；mult < SOFT_MULT_MIN 時呼叫端不建 */
+function mainExtraSoft(setup, isLong, now) {
+  const gates = [...mainCalendarSoft(isLong, now)];
+  if (setup && setup.mp && setup.mp.mig === 'flat') gates.push({ reason: '市場輪廓：POC 持平（價值未遷移，bt18）', mult: MP_FLAT_MULT });
+  return { mult: gates.reduce((m, g) => m * g.mult, 1), gates };
+}
 const MAIN_EXIT_PLANS = {
   high:     { tp1R: 1.0, tp2R: 4.0, tp1Frac: 0.5, tp1LockR: 0.3, trailGiveR: 0.5, pMin: 0.65, label: '高勝率' },
   balanced: { tp1R: 1.0, tp2R: 4.0, tp1Frac: 0.5, tp1LockR: 0.3, trailGiveR: 0.5, pMin: null, label: '平衡' },
@@ -15161,7 +15212,11 @@ function lossStreakGuard() {
    3) 60 分鐘內同方向 ≥3 筆止損 → 該方向熔斷 1 小時（行情反轉時停止送人頭）
    sqScore 傳 99 可跳過第 2 道的 SQ 加嚴（供驗證策略單使用），上限與熔斷仍適用。 */
 const SAME_DIR_MIN_GAP_MIN = 20;   // 同方向兩筆訊號的最小間隔（分鐘）
-function sameDirGuard(tlog, direction, sqScore) {
+/* opts.clusterOk（2026-12-25，backtest/bt19.mjs）：1H 突破回踩單天生「同一根 1H 收盤、多個幣一起突破」。
+   時間間隔規則（同向 20 分鐘、30 分鐘爆量節流）在回測裡把線上一般單淨 R 砍半（59.6R → 29.5R），回撤只降 18.0 → 12.2，
+   淨/回撤反而變差（3.30 → 2.42）；三等分時段每一段都是「不設間隔」較好。真正限制曝險的是「同方向活躍上限」與止損熔斷，
+   這兩條保留；1H 突破回踩只跳過時間間隔類規則。 */
+function sameDirGuard(tlog, direction, sqScore, opts) {
   const now = Date.now();
   // 帳戶期望值為負時收緊集中度：同向並倉 4→3、方向熔斷 3 筆→2 筆止損。
   // 回撤幾乎都不是「某一筆很慘」，而是「同向四筆一起被掃」——並倉數就是
@@ -15179,7 +15234,8 @@ function sameDirGuard(tlog, direction, sqScore) {
   // 連動，那實質上就是一筆兩倍大的部位，一起賺也一起被掃，正是回撤的來源。
   // 改為硬性的最小間隔：同方向兩筆之間至少要隔 SAME_DIR_MIN_GAP_MIN 分鐘，
   // 強迫建單分散在不同的時間點與價格上，而不是擠在同一個局部高／低點。
-  const lastSame = tlog.filter(t => t.direction === direction)
+  const _cluster = !!(opts && opts.clusterOk);
+  const lastSame = _cluster ? 0 : tlog.filter(t => t.direction === direction)
     .reduce((a, t) => Math.max(a, t.timestamp || 0), 0);
   const gapMin = lastSame ? (now - lastSame) / 60000 : Infinity;
   const minGap = (maxActive === 3) ? SAME_DIR_MIN_GAP_MIN * 2 : SAME_DIR_MIN_GAP_MIN;   // 虧損期間拉開一倍
@@ -15187,7 +15243,7 @@ function sameDirGuard(tlog, direction, sqScore) {
     return `距上一筆同方向訊號僅 ${gapMin.toFixed(0)} 分鐘（最小間隔 ${minGap} 分鐘），`
          + `避免同向連發變成一筆兩倍大的部位`;
   }
-  const recentNew = tlog.filter(t => t.direction === direction && now - (t.timestamp || 0) < 30 * 60 * 1000).length;
+  const recentNew = _cluster ? 0 : tlog.filter(t => t.direction === direction && now - (t.timestamp || 0) < 30 * 60 * 1000).length;
   if (recentNew >= 4) return `30 分鐘內同方向已建 ${recentNew} 筆，爆量節流暫停`;
   if (recentNew >= 2 && (sqScore == null || sqScore < 13)) return `30 分鐘內同方向已建 ${recentNew} 筆，後續僅收 SQ≥13 頂級訊號`;
   // 用 isLossTrade（會依實際損益修正錯標的結果），與勝率統計同一口徑；
@@ -15340,7 +15396,7 @@ const ROT_REGIME_LABEL = {
 /* ── 版本更新偵測 ────────────────────────────────────────────────
    長開分頁跑的是載入時的舊代碼，部署新版後不重新整理不會生效。
    每 30 分鐘抓一次 index.html 比對 app.js 版本參數，發現新版提示重新整理（每版只提示一次）。 */
-const APP_VERSION = '20260824a';  // 需與 index.html 的 app.js?v= 參數同步
+const APP_VERSION = '20260824b';  // 需與 index.html 的 app.js?v= 參數同步
 let _verNotified = '';
 /* 版本檢查升級為「自動更新」（2026-08）：偵測到新版先提示；頁面一轉入背景
    （切分頁/回主畫面）就自動重載套用——不打斷正在看盤的人，但保證下次
@@ -16677,7 +16733,9 @@ async function recordSignalsFromScan(data) {
         }
       } catch(_e) {}
     }
-    try { if (computeKillZone()?.quality === 'low') _soft('低品質時段', 0.8); } catch(_e) {}
+    /* 2026-12-25 移除「低品質時段 ×0.8」（backtest/bt19.mjs）：線上一般單 282 筆，低品質時段 158 筆 +0.275R、高品質 93 筆 +0.076R
+       （最後三分之一段 −0.14R）——方向跟假設相反，只是把賺錢的時段縮倉（淨 59.1R → 50.4R）。它還會和 POC 持平 ×0.5 疊成 0.4，
+       低於軟門預算 0.5 直接不建。時段仍記在單上（kz），由實驗室用實盤樣本繼續量。 */
     /* ── 回測驗證閘門（2026-10-02，OKX 永續 20 幣 45 天，1,971 筆 15m 突破單，真實成交模型）──
        ③ 逆 BTC 日線：期望 −0.01R（樣本外 −0.13R）vs 順向 +0.31R → 硬擋。
        ④ 4H ADX <20：期望 +0.02R（563 筆）vs ≥20 +0.25R → 硬擋。
@@ -16715,6 +16773,7 @@ async function recordSignalsFromScan(data) {
        1,150 筆仍 −0.02R、最大回撤 95R；唯一為正的「1H RSI 過熱」切片前半 +0.33R、後半 +0.03R，不穩。
        43% 的回踩訊號根本不回踩直接飛走。一般單只做突破（15m 停損單、1H 突破）。 */
     if (setup.h1RtSkip && _no(setup.h1RtSkip)) continue;   // 1H 突破回踩已飛走（bt15）：給真正的原因，不要落到「回踩限價單已停用」
+    for (const g of mainCalendarSoft(isLong)) _soft(g.reason, g.mult);
     if (setup.mp && setup.mp.mig === 'flat') _soft(`市場輪廓：POC 持平（前日 POC 只移動 ${Math.abs(setup.mp.migAtr).toFixed(2)} ATR，價值未遷移＝平衡市，突破易失敗；bt18 −0.02R vs +0.25R）`, MP_FLAT_MULT);
     if (!MAIN_PULLBACK_ENTRIES && setup.entryMode !== 'stop' && setup.entryTag !== 'h1retest' && _no('回踩限價單已停用（回測：閘門後期望 −0.02R）')) continue;   // 1H 突破回踩例外（bt9 誠實成交 +0.08R）
     // 高勝率模式分層（2026-10-10）：只做預測勝率 ≥65% 或 1H RSI 順向過熱的突破單
@@ -17278,7 +17337,7 @@ async function recordSignalsFromScan(data) {
     if (_xEm && _xEm.state === 'opposite' && _no('與快速單反向對沖')) continue;
 
     // 同方向集中度控管（活躍上限 / 爆量節流 / 連續止損熔斷）
-    const _dirGuardMsg = sameDirGuard(_freshTlog, direction, _scanSqScore);
+    const _dirGuardMsg = sameDirGuard(_freshTlog, direction, _scanSqScore, { clusterOk: setup.entryTag === 'h1retest' });
     if (_dirGuardMsg) { console.log('[dir-guard]', coin.symbol, _dirGuardMsg); _no('同方向集中度控管'); continue; }
 
     // 全局連續止損熔斷：只剩重大連虧的硬停；漸進壓制交給自適應 learnDrag
@@ -26497,17 +26556,20 @@ async function checkAndSendAlerts(data) {
       const _alreadyIn = _tlog2.some(t => t.symbol === coin.symbol && t.direction === dir
         && (t.status === 'open' || t.status === 'pending'));
       // 同方向集中度控管（與 recordSignalsFromScan 同一標準）
-      const _alertDirGuard = sameDirGuard(_tlog2, dir, notifSetup.sqScore);
+      const _alertDirGuard = sameDirGuard(_tlog2, dir, notifSetup.sqScore, { clusterOk: notifSetup.entryTag === 'h1retest' });
       // 全局連續止損熔斷：只剩硬停；漸進壓制交給自適應 learnDrag
       const _alertLsgPass = !lossStreakGuard().blocked;
       // 建單前終審：與 SQ 監控共用 computeSqMonitorScore（根本解法，杜絕建了又取消）
       let _alertAuditPass = true;
-      const _alertPullbackOff = (!MAIN_PULLBACK_ENTRIES && notifSetup.entryMode !== 'stop' && notifSetup.entryTag !== 'h1retest')   // 回踩限價單停用（與掃描同標準；1H 突破回踩例外）
+      let _alertPullbackOff = (!MAIN_PULLBACK_ENTRIES && notifSetup.entryMode !== 'stop' && notifSetup.entryTag !== 'h1retest')   // 回踩限價單停用（與掃描同標準；1H 突破回踩例外）
         || !mainTierPass(coin, isLong, notifSetup.btProb).ok                                      // 高勝率模式分層（與掃描同標準）
         || !!notifSetup.h1RtSkip                                                                  // 1H 突破回踩已飛走（bt15，與掃描同標準）
         // 2026-12-17：警報路徑原本沒有回測硬門（順 BTC 日線、4H ADX），與掃描不同標準 → 補上
         || (isLong ? _btcD1Dir === 'bear' : _btcD1Dir === 'bull')
         || (isFinite(parseFloat(coin.h4Adx)) && parseFloat(coin.h4Adx) < MAIN_H4_ADX_MIN);
+      // 一般單軟門（週末做多、POC 持平；與掃描同標準）：疊到低於軟門預算就不建
+      const _alertSoft = (() => { try { return mainExtraSoft(notifSetup, isLong); } catch(_e) { return { mult: 1, gates: [] }; } })();
+      if (_alertSoft.mult < SOFT_MULT_MIN) _alertPullbackOff = true;
       if (_alertPullbackOff) _alertAuditPass = false;
       if (!_alreadyIn && !_alertDirGuard && _alertLsgPass && !_alertPullbackOff) {
         try {
@@ -26572,7 +26634,7 @@ async function checkAndSendAlerts(data) {
           rr1: notifSetup.rr1, rr2: notifSetup.rr2,  // SQ 監控 computeFullRisk 需要頂層 rr1
           riskKeys: notifSetup.riskKeys || [],  // 建單時成立的風險條件（供扣分條件有效性審查）
           mp: notifSetup.mp || null,   // 市場輪廓（與掃描路徑同一快照）；POC 持平時軟門 ×0.5（與掃描同標準）
-          ...((notifSetup.mp && notifSetup.mp.mig === 'flat') ? { softMult: MP_FLAT_MULT, softGates: ['市場輪廓：POC 持平（價值未遷移，bt18）'] } : {}),
+          ...(_alertSoft.gates.length ? { softMult: +_alertSoft.mult.toFixed(3), softGates: _alertSoft.gates.map(g => g.reason) } : {}),
           confGate: _alertGates.minConf, sqGate: _alertGates.minSq,  // 建單門檻，SQ 監控覆核用同一標準
           gateRelaxed: _alertGates.relaxed || undefined,  // 配額寬鬆模式建單標記
           telegramSent: false,

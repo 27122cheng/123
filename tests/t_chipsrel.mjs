@@ -10,6 +10,7 @@ const b = await chromium.launch(); const p = await b.newPage();
 const errs = []; p.on('pageerror', e => errs.push(String(e.message)));
 await p.goto('http://127.0.0.1:8765/index.html?safe=1', { waitUntil: 'domcontentloaded' });
 await p.waitForFunction(() => typeof lsRelOf === 'function' && typeof btWinProb === 'function' && typeof _okxDerivativesData === 'function', { timeout: 15000 });
+await p.evaluate(() => { try { mainCalendarSoft = () => []; } catch (e) {} });   // 週末做多軟門（bt19）依執行當天而定 → 測試固定為平日
 const r = await p.evaluate(async () => {
   const mk = (s, ls, top) => ({ symbol: s + '/USDT', price: '100', atr: 1.5, h4Adx: 25, h1Rsi: 55, derivData: { lsRatio: ls, topLSRatio: top } });
   const list = [mk('A', 2.0, 1.0), mk('B', 2.2, 1.1), mk('C', 2.4, 0.9), mk('D', 2.5, 1.0), mk('E', 2.6, 1.0), mk('F', 2.8, 1.2), mk('G', 3.0, 0.8), mk('H', 3.5, 1.5), mk('I', 1.8, 1.0)];

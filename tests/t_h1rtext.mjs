@@ -8,6 +8,7 @@ const b = await chromium.launch(); const p = await b.newPage();
 const errs = []; p.on('pageerror', e => errs.push(String(e.message)));
 await p.goto('http://127.0.0.1:8765/index.html?safe=1', { waitUntil: 'domcontentloaded' });
 await p.waitForFunction(() => typeof computeSimpleSetup === 'function', { timeout: 15000 });
+await p.evaluate(() => { try { mainCalendarSoft = () => []; } catch (e) {} });   // 週末做多軟門（bt19）依執行當天而定 → 測試固定為平日
 const r = await p.evaluate(() => {
   const mk = (extra) => ({
     symbol: 'RX/USDT', price: '100', score: 74, rsi: 60, adx: 28, atr: 1.6, change24h: 2.5, volume: 3e8, volumeStrength: '高', macdHist: 0.35, momentum: 6, trend: '看漲',

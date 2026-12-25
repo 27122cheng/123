@@ -3,6 +3,7 @@ const b = await chromium.launch(); const p = await b.newPage();
 const errs = []; p.on('pageerror', e => errs.push(String(e.message)));
 await p.goto('http://127.0.0.1:8765/index.html?safe=1', { waitUntil: 'domcontentloaded' });
 await p.waitForFunction(() => typeof recordSignalsFromScan === 'function' && typeof computeSimpleSetup === 'function', { timeout: 15000 });
+await p.evaluate(() => { try { mainCalendarSoft = () => []; } catch (e) {} });   // 週末做多軟門（bt19）依執行當天而定 → 測試固定為平日
 
 // 2026-10-02 回測驗證閘門：逆 BTC 日線硬擋、4H ADX<20 硬擋、多空人數比反向 ×0.7；突破單出場 1R/2.5R、減倉 50%、鎖 +0.3R
 const MK = `(s, score) => ({

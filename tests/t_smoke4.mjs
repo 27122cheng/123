@@ -3,6 +3,7 @@ const b = await chromium.launch(); const p = await b.newPage();
 const errs = []; p.on('pageerror', e => errs.push(String(e.message)));
 await p.goto('http://127.0.0.1:8765/index.html?safe=1', { waitUntil: 'domcontentloaded' });
 await p.waitForFunction(() => typeof recordSignalsFromScan === 'function', { timeout: 15000 });
+await p.evaluate(() => { try { mainCalendarSoft = () => []; } catch (e) {} });   // 週末做多軟門（bt19）依執行當天而定 → 測試固定為平日
 const step = async (label, fn) => { const t0 = Date.now();
   try { const r = await Promise.race([p.evaluate(fn), new Promise((_, rej) => setTimeout(() => rej(new Error('TIMEOUT 20s')), 20000))]); console.log('ok  ', label.padEnd(26), String(Date.now() - t0).padStart(5), 'ms', JSON.stringify(r ?? null).slice(0, 80)); }
   catch (e) { console.log('FAIL', label.padEnd(26), e.message.slice(0, 160)); process.exitCode = 1; } };

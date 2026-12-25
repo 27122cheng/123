@@ -27,7 +27,7 @@ while ($true) {
     } else {
       $age = [int](((& $nowMs) - [int64]$r.master.ts) / 1000)
       $ua = [string]$r.master.ua
-      $isPhone = $ua -match 'Mobile|Android|iPhone|iPad|手機'
+      $isPhone = $ua -match 'Mobile|Android|iOS|iPhone|iPad|手機'   # 網站的裝置標籤是「iOS · Safari」／「Android · Chrome」
       $dead = ($age -gt $StaleSec) -or ($PhoneIsNotHost -and $isPhone)
       if (-not $dead) {
         Write-Host "$stamp 主機心跳 $age 秒前（$ua）"

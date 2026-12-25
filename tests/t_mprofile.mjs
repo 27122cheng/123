@@ -7,6 +7,7 @@ const b = await chromium.launch(); const p = await b.newPage();
 const errs = []; p.on('pageerror', e => errs.push(String(e.message)));
 await p.goto('http://127.0.0.1:8765/index.html?safe=1', { waitUntil: 'domcontentloaded' });
 await p.waitForFunction(() => typeof recordSignalsFromScan === 'function' && typeof computeMarketProfile === 'function', { timeout: 20000 });
+await p.evaluate(() => { try { mainCalendarSoft = () => []; } catch (e) {} });   // 週末做多軟門（bt19）依執行當天而定 → 測試固定為平日
 
 const r1 = await p.evaluate(() => {
   const H = 3600e3, DAY = 86400e3, D0 = Math.floor(Date.now() / DAY) * DAY - 5 * DAY;   // 合成資料從 5 天前的 UTC 0 點開始

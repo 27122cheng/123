@@ -52,6 +52,7 @@ const b = await chromium.launch(); const pg = await b.newPage();
 const errs = []; pg.on('pageerror', e => errs.push(String(e.message)));
 await pg.goto('http://127.0.0.1:8765/index.html?safe=1', { waitUntil: 'domcontentloaded' });
 await pg.waitForFunction(() => typeof recordSignalsFromScan === 'function' && typeof renderSignalMasterStatus === 'function', { timeout: 20000 });
+await pg.evaluate(() => { try { mainCalendarSoft = () => []; } catch (e) {} });   // 週末做多軟門（bt19）依執行當天而定 → 測試固定為平日
 const fe = await pg.evaluate(async () => {
   const out = {};
   window.__pwn = 0;

@@ -29,6 +29,7 @@
 - `t_chipsrel.mjs`：籌碼面改相對全市場（人數比中位數與分桶、機率模型 ls 因子不再偏多、移除多空比反向軟門、實驗層只用相對值、費率三桶）、訂單流記大戶持倉比、OKX 備援抓大戶持倉多空比（15 分鐘快取）
 - `t_security.mjs`（2026-12-25）：/api/master 非法 id 400、ua 去 HTML 截 80 字、舊惡意資料讀出清洗、MASTER_KEY 設定後 POST/DELETE 無／錯金鑰 401；/api/report 欄位截斷；前端主機狀態 ua／雲端原因跳脫（0 個 <img>、不執行）、寫入帶 x-master-key、經濟公布值角括號換全形；掃描建單 TDZ 修正（ADX 偏弱時探路真的被呼叫、命中半倉並標記，實驗軟門被呼叫）；computeFullRisk 不再讀不存在的全域
 - `t_mprofile.mjs`（2026-12-25）：市場輪廓——合成 1H K 線驗 P 形、POC 持平／上移（多順向、空逆向）、前日高平頂／低尾部、裸 POC、資料不足回 null；掃描建單 POC 持平 → ×0.5 並記 mp、上移 → 全額；實驗室 mp:* 特徵、封存保留 mp、Telegram 摘要（持平附倉位減半）、詳情頁輪廓卡
+- `t_usage.mjs`（2026-12-25）：連動驗證——前端 refreshCloudMaster／claimSignalMaster／clearCloudMasterData 直接接真正的 api/master.js（Playwright 攔截＋記憶體 KV、設 MASTER_KEY）：金鑰不符 401 不誤當主機、填對金鑰接手、過期自動接手帶金鑰、惡意 ua 全路徑清洗、DELETE 帶金鑰；交易可行性自檢新增項目；bt19 規則（突破回踩跳過同向間隔但上限有效、低品質時段不縮倉、週末做多 ×0.5、與 POC 持平疊加不建、警報路徑同標準）；vercel.json 標頭並存；守護程式認得 iOS。另：所有會建單的測試在開頁後把 `mainCalendarSoft` 固定為平日（週末做多軟門依執行當天而定）
 - `soak.mjs <分鐘>`：長時間運行壓力測試（真實刷新迴圈 3 秒一輪），輸出 heap／DOM／監聽器／timer／快取／localStorage 成長
 
 執行：`node tests/t_smoke4.mjs`

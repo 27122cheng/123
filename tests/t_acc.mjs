@@ -3,6 +3,7 @@ const b = await chromium.launch(); const p = await b.newPage();
 const errs = []; p.on('pageerror', e => errs.push(String(e.message)));
 await p.goto('http://127.0.0.1:8765/index.html?safe=1', { waitUntil: 'domcontentloaded' });
 await p.waitForFunction(() => typeof recordSignalsFromScan === 'function' && typeof isLimitFilled === 'function', { timeout: 15000 });
+await p.evaluate(() => { try { mainCalendarSoft = () => []; } catch (e) {} });   // 週末做多軟門（bt19）依執行當天而定 → 測試固定為平日
 
 // ══ ① 停損買進：觸及觸發價即成交（與交易所停損單一致；2026-10 回測：等收盤確認多付 0.58R）══
 const fill = await p.evaluate(async () => {
@@ -24,7 +25,7 @@ const fill = await p.evaluate(async () => {
 if (fill.wick !== 'open' || fill.above !== 'open' || fill.wickBar !== 'open' || fill.closeBar !== 'open') throw new Error('停損買進應觸及即成交：' + JSON.stringify(fill));
 console.log(`✓ 停損買進：影線刺到 101.4（現價 100.6）→ ${fill.wick}；現價 101.2 → ${fill.above}；1m 高 101.5 收 100.9 → ${fill.wickBar}；收 101.1 → ${fill.closeBar}`);
 
-// ══ ② 逆 BTC 1H：×0.75；RS<35 且逆 BTC → 不建；低品質時段 ×0.8 ══
+// ══ ② 逆 BTC 1H：×0.75；RS<35 且逆 BTC → 不建；低品質時段（2026-12-25 bt19 起不再縮倉）══
 const MK = `(s, score) => ({
   symbol: s, price: '100', score, rsi: 60, adx: 28, atr: 1.6, change24h: 2.5, volume: 3e8, volumeStrength: '高', macdHist: 0.35, momentum: 6, trend: '看漲',
   ema20: '99.2', ema50: '98', ema200: '93', bb: { upper: 103.5, lower: 96.5, mid: 100, width: 7 },
@@ -57,8 +58,8 @@ const gate = await p.evaluate(async (mk) => {
 if (!gate.base.built || gate.base.softMult !== 1) throw new Error('基準應全額建單：' + JSON.stringify(gate.base));
 if (!gate.against.built || gate.against.softMult !== 0.75 || !gate.against.gates.includes('逆 BTC 1H 方向')) throw new Error('逆 BTC 1H 應 ×0.75：' + JSON.stringify(gate.against));
 if (gate.weak.built || !gate.weak.keys.some(k => k.includes('逆 BTC 1H 且相對弱勢'))) throw new Error('RS<35 且逆 BTC 應不建：' + JSON.stringify(gate.weak));
-if (!gate.lowKz.built || !(gate.lowKz.softMult <= 0.8) || !gate.lowKz.gates.includes('低品質時段')) throw new Error('低品質時段應 ×0.8：' + JSON.stringify(gate.lowKz));   // 低品質時段也會壓低 SQ，可能再疊一道 SQ 軟門
-console.log(`✓ 準確度閘門：同向基準 ×1；逆 BTC 1H ×${gate.against.softMult}；RS 20 且逆 BTC → 不建；低品質時段 ×${gate.lowKz.softMult}`);
+if (!gate.lowKz.built || (gate.lowKz.gates || []).includes('低品質時段')) throw new Error('低品質時段不應再縮倉（bt19：低品質時段 +0.275R、高品質 +0.076R）：' + JSON.stringify(gate.lowKz));   // 低品質時段也會壓低 SQ，可能再疊一道 SQ 軟門
+console.log(`✓ 準確度閘門：同向基準 ×1；逆 BTC 1H ×${gate.against.softMult}；RS 20 且逆 BTC → 不建；低品質時段不縮倉（×${gate.lowKz.softMult}，bt19）`);
 
 // ══ ③ 一般單所有建單路徑走 Pionex 價位空間（原始碼接線） ══
 const src = await p.evaluate(async () => (await (await fetch('/js/app.js', { cache: 'no-store' })).text()));
