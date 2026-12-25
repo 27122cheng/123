@@ -27,6 +27,7 @@
 - `t_h1rtfly.mjs`（2026-12-17）：1H 突破回踩飛越門檻——flyPx＝突破位外 1R（與止盈一脫鉤）、現價已超過 1R 不掛且寫明「已飛走」、掛單過止盈一未到 flyPx 不取消、越過 flyPx 取消、舊單仍以止盈一為門檻；MAIN_H4_ADX_MIN 25。（同版 h1Rt 測試夾具的突破位由 98.6 移到 99.4，讓現價在 1R 內）
 - `t_h1rtexit.mjs`（2026-12-16）：1H 突破回踩專用出場——止損 1.3×1H ATR、止盈一 0.4R 減倉 30%、止損到成本、不追蹤、4R；監控端觸及止盈一、續漲不動、回成本 be 且 pnlR > 0；其他突破單仍 1R。
 - `t_chipsrel.mjs`：籌碼面改相對全市場（人數比中位數與分桶、機率模型 ls 因子不再偏多、移除多空比反向軟門、實驗層只用相對值、費率三桶）、訂單流記大戶持倉比、OKX 備援抓大戶持倉多空比（15 分鐘快取）
+- `t_security.mjs`（2026-12-25）：/api/master 非法 id 400、ua 去 HTML 截 80 字、舊惡意資料讀出清洗、MASTER_KEY 設定後 POST/DELETE 無／錯金鑰 401；/api/report 欄位截斷；前端主機狀態 ua／雲端原因跳脫（0 個 <img>、不執行）、寫入帶 x-master-key、經濟公布值角括號換全形；掃描建單 TDZ 修正（ADX 偏弱時探路真的被呼叫、命中半倉並標記，實驗軟門被呼叫）；computeFullRisk 不再讀不存在的全域
 - `soak.mjs <分鐘>`：長時間運行壓力測試（真實刷新迴圈 3 秒一輪），輸出 heap／DOM／監聽器／timer／快取／localStorage 成長
 
 執行：`node tests/t_smoke4.mjs`

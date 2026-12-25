@@ -22,7 +22,9 @@ module.exports = async (req, res) => {
     if (!Array.isArray(arr)) arr = [arr];
     const at = Date.now(); const s = store();
     for (const r of arr.slice(0, 20)) {
-      const item = { at, type: r && r.type, url: r && r.url, age: r && r.age, body: r && r.body, ua: String(req.headers['user-agent'] || '').slice(0, 160) };
+      // 2026-12-25：這個端點不驗證來源，任何人都能 POST——欄位一律限型別與長度，body 超過 2KB 就只留 reason，避免塞爆暖實例記憶體
+      let body = r && r.body; try { if (body && JSON.stringify(body).length > 2048) body = { reason: String(body.reason || '').slice(0, 40), truncated: true }; } catch (_e) { body = null; }
+      const item = { at, type: String((r && r.type) || '').slice(0, 40), url: String((r && r.url) || '').slice(0, 200), age: Number(r && r.age) || 0, body, ua: String(req.headers['user-agent'] || '').slice(0, 160) };
       s.unshift(item); if (s.length > MAX) s.length = MAX;
       console.log('[crash-report]', JSON.stringify(item));
     }

@@ -22,6 +22,7 @@ const TTL_MS = 15 * 1000;
 const _cache = new Map();   // url → { at, status, body }
 
 function allowed(u) { return ALLOW.some(re => re.test(u)); }
+function _cacheBytes() { let n = 0; for (const v of _cache.values()) n += v.body.length; return n; }
 
 module.exports = async (req, res) => {
   const u = String((req.query && req.query.u) || '');
@@ -43,8 +44,11 @@ module.exports = async (req, res) => {
     clearTimeout(timer);
     const body = await r.text();
     if (r.status === 451) { res.status(451).json({ ok: false, err: 'upstream 451: 幣安拒絕此伺服器地區（請在 vercel.json 的 regions 改成非美國區，例如 hnd1／sin1／fra1）' }); return; }
-    if (_cache.size > 500) _cache.clear();
-    if (r.ok) _cache.set(u, { at: now, status: r.status, body });
+    // 2026-12-25：快取上限改用總位元組（舊版只限 500 筆，深度簿／K 線一筆可上百 KB，換查詢字串就能把暖實例記憶體塞爆）
+    if (r.ok && body.length <= 512 * 1024) {
+      if (_cache.size > 200 || _cacheBytes() + body.length > 24 * 1024 * 1024) _cache.clear();
+      _cache.set(u, { at: now, status: r.status, body });
+    }
     res.status(r.status).setHeader('Content-Type', 'application/json').send(body);
   } catch (e) {
     res.status(502).json({ ok: false, err: String(e && e.message || e).slice(0, 120) });

@@ -8451,14 +8451,17 @@ function getMonthEconEvents(year, month) {
   return events.sort((a, b) => a.eventTime - b.eventTime);
 }
 
+/* 公布值會直接拼進 innerHTML 與 Telegram HTML（2026-12-25）：FOMC 標題經第三方 CORS 代理（allorigins／corsproxy）取得，
+   不可信——角括號一律換成全形，存與讀兩端都洗（舊快取也一起處理） */
+const _econSafe = v => String(v == null ? '' : v).replace(/</g, '＜').replace(/>/g, '＞').replace(/&(?![a-z]+;|#\d+;)/gi, '＆').slice(0, 400);
 function getEconActualValue(eventName, dateStr) {
   const key = `econ_actual_${eventName}_${dateStr}`;
-  return localStorage.getItem(key) || '';
+  return _econSafe(localStorage.getItem(key) || '');
 }
 
 function setEconActualValue(eventName, dateStr, value) {
   const key = `econ_actual_${eventName}_${dateStr}`;
-  if (value) localStorage.setItem(key, value);
+  if (value) localStorage.setItem(key, _econSafe(value));
   else localStorage.removeItem(key);
 }
 
@@ -13871,6 +13874,7 @@ function getSignalMasterInfo() {
    同步呼叫，不能每次都等網路，故定期背景更新、同步讀快取。
    雲端未設定或不可用時 _cloudOk=false，自動退回單機（localStorage）模式。 */
 let _cloudMaster = null;      // { id, ts, ua }
+let _cloudKeyBad = false;     // 最近一次心跳被 401（雲端寫入金鑰不符）
 let _cloudOk     = false;     // 雲端仲裁是否可用
 let _cloudReason = '';        // 不可用原因（設定頁顯示）
 let _cloudCheckedAt = 0;
@@ -13890,7 +13894,7 @@ async function clearCloudMasterData() {
   saveSettings(s);
   _cloudOk = false; _cloudMaster = null; _cloudReason = '雲端同步已由使用者關閉';
   try {
-    const r = await _fetchT('/api/master', { method: 'DELETE', cache: 'no-store' }, 8000);
+    const r = await _fetchT('/api/master', { method: 'DELETE', cache: 'no-store', headers: _masterKeyHeader() }, 8000);
     const j = await r.json().catch(() => null);
     if (j && j.ok) return { ok: true, deleted: j.deleted, key: j.key };
     return { ok: false, reason: (j && (j.hint || j.reason)) || `HTTP ${r.status}` };
@@ -13914,6 +13918,10 @@ async function clearCloudDataUI() {
   }
 }
 
+/* 雲端寫入金鑰（2026-12-25 漏洞修正）：Vercel 設了 MASTER_KEY 時，POST／DELETE /api/master 要帶相同字串 */
+function _masterKeyHeader() {
+  try { const k = String(loadSettings().cloudKey || '').trim(); return k ? { 'x-master-key': k } : {}; } catch(_e) { return {}; }
+}
 async function refreshCloudMaster() {
   // 使用者關閉雲端同步 → 完全不碰 /api/master（不讀、不寫、不心跳），走單機模式
   if (loadSettings().cloudSync === false) {
@@ -13951,10 +13959,11 @@ async function refreshCloudMaster() {
           _masterBeatAt = _now;
           const info = { id: _TAB_ID, ts: _now, ua: _deviceLabel() };
           const pr = await _fetchT('/api/master', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            method: 'POST', headers: { 'Content-Type': 'application/json', ..._masterKeyHeader() },
             body: JSON.stringify({ id: _TAB_ID, ua: info.ua }),
           });
           const pj = await pr.json().catch(() => null);
+          _cloudKeyBad = pr.status === 401;   // 雲端設了 MASTER_KEY 但本裝置沒填／填錯 → 本裝置無法接手主機（設定頁顯示警告）
           if (pj && pj.ok === true) {
             _cloudMaster = pj.master || info;
             if (_stale && !_isMe) {
@@ -13987,7 +13996,7 @@ async function claimSignalMaster() {
   try {
     const r = await _fetchT('/api/master', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ..._masterKeyHeader() },
       body: JSON.stringify({ id: _TAB_ID, ua: info.ua }),
     });
     const j = await r.json().catch(() => null);
@@ -14117,6 +14126,7 @@ function renderSignalMasterStatus() {
   _renderSignalMasterStatusCore();
   try {
     const el = document.getElementById('signal-master-status'); if (!el) return;
+    if (_cloudKeyBad) el.insertAdjacentHTML('beforeend', `<br><span style="color:#ef4444;font-weight:700">🔑 雲端寫入金鑰不符：雲端已設 MASTER_KEY，本裝置沒填或填錯，無法接手訊號主機。請在下方「雲端寫入金鑰」填入與 Vercel 相同的字串。</span>`);
     const idle = deviceIdleState();
     const ka = `${_keepAlive.lock ? '🔒 已持有保活鎖（Chrome 不會釋放此分頁）' : '鎖未持有'}；${_keepAlive.wake ? '💡 螢幕保持喚醒中' : '螢幕喚醒未啟用' + (_keepAlive.why ? `（${_keepAlive.why}）` : '')}`;
     el.insertAdjacentHTML('beforeend', `<br><span style="color:var(--text3);font-size:0.78rem">無人值守：閒置停發 ${idle.hours > 0 ? idle.hours + ' 小時（主機建議設 0）' : '已關閉 ✓'}；${ka}；運行 ${Math.round(performance.now() / 60000)} 分鐘${document.wasDiscarded ? '；⚠️ 本次是瀏覽器釋放後重載' : ''}</span>`);
@@ -14150,7 +14160,7 @@ function _renderSignalMasterStatusCore() {
   const modeLine = _cloudOk
     ? `<span style="color:#22d3ee">☁️ 雲端同步中 — 所有裝置共用同一個主機</span>`
     : `<span style="color:#f59e0b">📴 單機模式 — 僅同一瀏覽器的分頁生效`
-      + `${_cloudReason ? `<br>　${_cloudReason}` : ''}</span>`;
+      + `${_cloudReason ? `<br>　${_escNews(_cloudReason)}` : ''}</span>`;
   if (!m) {
     el.innerHTML = `${modeLine}<br><span style="color:var(--text3)">尚未指定訊號主機 — `
                  + `目前所有分頁/裝置都會發送訊號（可能重複）。按上方按鈕將本分頁設為唯一主機。</span>`;
@@ -14162,9 +14172,9 @@ function _renderSignalMasterStatusCore() {
            + `${t.toLocaleTimeString('zh-TW', { hour:'2-digit', minute:'2-digit', second:'2-digit' })}`;
   el.innerHTML = modeLine + '<br>' + (mine
     ? `<span style="color:#22c55e;font-weight:700">✅ 本分頁為訊號主機</span>`
-      + `<br><span style="color:var(--text3)">開啟時間：${ts}　裝置：${m.ua || '—'}</span>`
+      + `<br><span style="color:var(--text3)">開啟時間：${ts}　裝置：${_escNews(m.ua || '—')}</span>`
     : `<span style="color:#f59e0b;font-weight:700">⏸️ 本分頁非主機，不會發送訊號</span>`
-      + `<br><span style="color:var(--text3)">目前主機開啟時間：${ts}　裝置：${m.ua || '—'}</span>`
+      + `<br><span style="color:var(--text3)">目前主機開啟時間：${ts}　裝置：${_escNews(m.ua || '—')}</span>`
       + `<br><span style="color:var(--text3)">按上方按鈕可接手（以最新開啟時間為準）</span>`);
 }
 
@@ -15294,7 +15304,7 @@ const ROT_REGIME_LABEL = {
 /* ── 版本更新偵測 ────────────────────────────────────────────────
    長開分頁跑的是載入時的舊代碼，部署新版後不重新整理不會生效。
    每 30 分鐘抓一次 index.html 比對 app.js 版本參數，發現新版提示重新整理（每版只提示一次）。 */
-const APP_VERSION = '20260823y';  // 需與 index.html 的 app.js?v= 參數同步
+const APP_VERSION = '20260823z';  // 需與 index.html 的 app.js?v= 參數同步
 let _verNotified = '';
 /* 版本檢查升級為「自動更新」（2026-08）：偵測到新版先提示；頁面一轉入背景
    （切分頁/回主畫面）就自動重載套用——不打斷正在看盤的人，但保證下次
@@ -16637,6 +16647,11 @@ async function recordSignalsFromScan(data) {
        ⑤（2026-12-15 已移除，見 LS_REL）舊：多空人數比反向（做多時散戶淨空 <1／做空時 >1）：−0.10R（樣本外 −0.15R）
           vs 同向擁擠 +0.36R——與「反向指標」直覺相反，突破靠的是跟風。只有 30 天
           籌碼資料，先軟門 ×0.7，並把 entryLs 記進紀錄讓記分卡繼續驗證。 */
+    /* 2026-12-25 修正（原有缺陷）：下面「優勢組合探路」與「實驗整合層軟門」都讀 setup.entryMode／entryTag／btProb，
+       但 setup 原本在這段之後才用 let 宣告——暫時性死區（TDZ）丟 ReferenceError、被 try 吞掉，
+       結果兩個功能從上線起就從未生效（探路永遠 null、實驗證實的劣勢特徵永遠不縮倉）。改成先算 setup。 */
+    // 計算交易設置（與 buildTradeSetup 使用相同的 computeSimpleSetup）
+    let setup = computeSimpleSetup(_coinForMain(coin), isLong);
     let _edgeProbe = null;   // 優勢組合探路（2026-11-09）：ADX<20 這道門回測期望 ≈0，若候選符合已證實的優勢組合（n≥50），以半倉放行並標記，讓資料說話
     try {
       const _bd = (typeof _btcD1Dir !== 'undefined') ? _btcD1Dir : 'neutral';
@@ -16656,8 +16671,6 @@ async function recordSignalsFromScan(data) {
       } catch(_e) {}
     } catch(_e) {}
 
-    // 計算交易設置（與 buildTradeSetup 使用相同的 computeSimpleSetup）
-    let setup = computeSimpleSetup(_coinForMain(coin), isLong);
     // 影子追蹤的上下文：此後任何 _no() 都會順手記一筆被擋下的紙上單
     _shCtx = { coin, dir: direction, setup };
     if (setup.hardBlocked && _no('進場結構硬性封鎖')) continue;
@@ -26931,23 +26944,13 @@ function computeFullRisk(coin, params, isLong) {
      止盈二 R 倍數時用加權，否則維持止盈一。 */
   const rr1 = params.rr1 != null ? tradeBlendRR(params) : (parseFloat(params.rr1) || 0);
 
-  // flipRisks: use explicitly provided OR derive from todayBiasData global
-  let flipRisks = params.flipRisks;
-  if (!flipRisks) {
-    try {
-      const nowMs = Date.now();
-      flipRisks = (todayBiasData?.highEvs || [])
-        .map(ev => ({ ev, mins: (ev.eventTime?.getTime() - nowMs) / 60000 }))
-        .filter(({ mins }) => mins > -60 && mins < 480)
-        .map(({ ev }) => ({ name: ev.name }));
-    } catch(_e) { flipRisks = []; }
-  }
-
-  // isRangeMode: use provided OR read from weeklyBiasData (local to buildTradeSetup, may not be in scope)
-  let isRangeMode = params.isRangeMode;
-  if (isRangeMode === undefined) {
-    try { isRangeMode = weeklyBiasData?.rangeMode ?? false; } catch(_) { isRangeMode = false; }
-  }
+  /* flipRisks／isRangeMode（2026-12-25 修正）：原本沒傳參數時去讀 todayBiasData／weeklyBiasData「全域」，但那兩個是
+     buildTradeSetup 裡的區域變數——掃描建單、建單前終審、掛單監控呼叫時每次都丟 ReferenceError 被 catch 吞掉，
+     等於一直是「無事件、非區間」。這裡維持這個實際行為並寫明：掃描路徑的高衝擊數據由 econBlackout 硬擋處理；
+     若在這裡把事件風險加回去，建單後事件接近時風控分會下滑，掛單監控就會把原本合格的單取消（建了又取消）。
+     幣種詳情頁（buildTradeSetup）有明確傳入這兩個參數，照舊計分。 */
+  const flipRisks = Array.isArray(params.flipRisks) ? params.flipRisks : [];
+  const isRangeMode = params.isRangeMode === true;
 
   // bigTrendBlocked: use provided OR estimate from weekly + daily signals
   let bigTrendBlocked = params.bigTrendBlocked;
@@ -28400,6 +28403,8 @@ function populateSettingsPage() {
   if (masterToggle) masterToggle.checked = s.signalMaster !== false;  // 預設開啟
   const cloudSyncTgl = document.getElementById('s-cloud-sync');
   if (cloudSyncTgl) cloudSyncTgl.checked = s.cloudSync !== false;     // 預設開啟
+  const cloudKeyIn = document.getElementById('s-cloud-key');
+  if (cloudKeyIn) cloudKeyIn.value = s.cloudKey || '';
   const scalpTgl = document.getElementById('s-scalp-toggle');
   if (scalpTgl) scalpTgl.checked = s.scalpEnabled === true;          // 預設關閉
   try { const _ea = document.getElementById('s-exp-auto'); if (_ea) _ea.value = expAutoMode(); } catch(_e) {}
@@ -28465,6 +28470,7 @@ function saveAllSettings() {
     notifTelegram:   document.getElementById('s-tg-toggle')?.checked ?? false,
     signalMaster:    document.getElementById('s-master-toggle')?.checked ?? true,
     cloudSync:       document.getElementById('s-cloud-sync')?.checked ?? true,
+    cloudKey:        (document.getElementById('s-cloud-key')?.value ?? loadSettings().cloudKey ?? '').trim().slice(0, 200),
     scalpEnabled:    document.getElementById('s-scalp-toggle')?.checked ?? false,
     expAutoApply:    (() => { const v = document.getElementById('s-exp-auto')?.value; return v === 'on' ? true : v === 'off' ? false : 'auto'; })(),   // 'auto'＝自主模式（字串，不是布林）
     expAutoApplyTouched: (() => { const v = document.getElementById('s-exp-auto')?.value; return v === 'off' ? true : (loadSettings().expAutoApplyTouched || false); })(),   // 只有使用者明確選「關」才算碰過（舊版勾選框每次存檔都會寫 false，不能當成使用者意願）

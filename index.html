@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="css/styles.css?v=20260823y" />
+  <link rel="stylesheet" href="css/styles.css?v=20260823z" />
 </head>
 <body>
 
@@ -1107,6 +1107,13 @@
                 <span class="slider"></span>
               </label>
             </div>
+            <div class="setting-row" style="padding:0 0 6px">
+              <div>
+                <div class="setting-name">🔑 雲端寫入金鑰（選填，建議設定）</div>
+                <div class="setting-desc">在 Vercel 專案的環境變數加 <code>MASTER_KEY</code>（任意長字串）並重新部署，再把同一串填在這裡。設定後只有知道金鑰的裝置能接手訊號主機或清除雲端資料，陌生人無法讓你的主機停發訊號。每台裝置都要填。</div>
+              </div>
+              <input type="password" id="s-cloud-key" autocomplete="off" maxlength="200" placeholder="未設定" onchange="try{saveAllSettings()}catch(e){}" style="width:150px" />
+            </div>
             <button class="btn-ghost" onclick="clearCloudDataUI()" style="font-size:0.84rem;color:#f59e0b">
               🗑️ 清除雲端上的資料
             </button>
@@ -1151,8 +1158,8 @@
        ② 三支主腳本改 defer、TradingView 改 async：載入畫面先畫出來再執行 JS，卡死時至少看得到開頁軌跡。 -->
   <script>try{var _s=localStorage.getItem('csp_last_step');window._cspPrevStep=_s?JSON.parse(_s):null;localStorage.setItem('csp_last_step',JSON.stringify({n:'載入腳本',t:Date.now(),v:'html'}));}catch(e){window._cspPrevStep=null;}</script>
   <script type="text/javascript" src="https://s3.tradingview.com/tv.js" async></script>
-  <script src="js/indicators.js?v=20260823y" defer></script>
-  <script src="js/api.js?v=20260823y" defer></script>
-  <script src="js/app.js?v=20260823y" defer></script>
+  <script src="js/indicators.js?v=20260823z" defer></script>
+  <script src="js/api.js?v=20260823z" defer></script>
+  <script src="js/app.js?v=20260823z" defer></script>
 </body>
 </html>
