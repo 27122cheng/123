@@ -894,7 +894,77 @@ function computeVolumeProfile(klines, numBuckets = 24) {
   };
 }
 
-/* ── 成交量 AI 分析 ──────────────────────────────────────────── */
+/* ── 市場輪廓（Market Profile，2026-12-25，backtest/bt18.mjs）──────────────────────────
+   以「突破棒收盤」為基準時間 refTs，只用已收盤的 1H K 線（開盤時間 + 1H ≤ refTs），定義與 bt18 完全相同：
+     前一個 UTC 日（p1）與前兩日（p2）各自的成交量分佈（30 格、量按 K 棒高低區間比例分配）
+     形態：POC 在區間上 40%＝P 形、下 40%＝b 形、其餘 D 形；雙重分佈＝兩個 ≥60% POC 的峰中間夾 ≤35% 低量區
+     POC 遷移：(p1.poc − p2.poc) ÷ 1H ATR（|x|<0.5＝持平）
+     趨勢日：p1 區間 ≥2.5 ATR、POC 佔比 ≤8%（拉長分佈）、收在極端 20%
+     平頂／尾部：p1 最高（低）兩根 K 的極值差 ≤0.15 ATR＝平頂（poor）；≥0.5 ATR＝尾部（tail）
+     複合分佈：refTs 前 72 根 1H（40 格），nodeAt(lvl)＝該價位量能 ÷ POC 量能（<0.25 LVN、>0.7 HVN）
+     裸 POC：p1～p3 的 POC 之後從未被任何 K 棒碰到
+   回測（bt18，180 天 20 幣，線上一般單 282 筆）：只有「POC 持平」前後半段、三等分時段、門檻 0.3～1.0 ATR 都一致變差
+   （−0.02R vs 其餘 +0.25R）→ 線上縮倉 ×0.5；其餘特徵不穩定，只做分析顯示與實驗室特徵（累積實盤樣本再判）。 */
+function _mpProfile(bars, n) {
+  if (!bars.length) return null;
+  let hi = -Infinity, lo = Infinity; for (const b of bars) { if (b[2] > hi) hi = b[2]; if (b[3] < lo) lo = b[3]; }
+  if (!(hi > lo)) return null;
+  const sz = (hi - lo) / n, v = new Array(n).fill(0);
+  for (const b of bars) { const r = b[2] - b[3] || sz * 0.01;
+    for (let j = Math.max(0, Math.floor((b[3] - lo) / sz)); j <= Math.min(n - 1, Math.floor((b[2] - lo) / sz)); j++) {
+      const ov = Math.max(0, Math.min(b[2], lo + (j + 1) * sz) - Math.max(b[3], lo + j * sz)); v[j] += b[5] * ov / r; } }
+  const tot = v.reduce((s, x) => s + x, 0); if (!(tot > 0)) return null;
+  let pi = 0; for (let j = 1; j < n; j++) if (v[j] > v[pi]) pi = j;
+  let a = pi, c = pi, acc = v[pi];
+  while (acc < tot * 0.7 && (a > 0 || c < n - 1)) { const up = c + 1 < n ? v[c + 1] : -1, dn = a > 0 ? v[a - 1] : -1; if (up >= dn) acc += v[++c]; else acc += v[--a]; }
+  let dbl = false; { const pk = []; for (let j = 1; j < n - 1; j++) if (v[j] >= v[j - 1] && v[j] >= v[j + 1] && v[j] >= 0.6 * v[pi]) pk.push(j);
+    for (let x = 0; x < pk.length && !dbl; x++) for (let y = x + 1; y < pk.length && !dbl; y++) if (pk[y] - pk[x] >= 4) { let m = Infinity; for (let j = pk[x]; j <= pk[y]; j++) m = Math.min(m, v[j]); if (m <= 0.35 * Math.min(v[pk[x]], v[pk[y]])) dbl = true; } }
+  return { hi, lo, sz, v, poc: lo + (pi + 0.5) * sz, pocPos: (pi + 0.5) / n, vah: lo + (c + 1) * sz, val: lo + a * sz, dbl, pocShare: v[pi] / tot };
+}
+function computeMarketProfile(raw, atr, refTs, lvl) {
+  try {
+    if (!raw || raw.length < 30 || !(atr > 0) || !(refTs > 0)) return null;
+    const H = 3600e3, DAY = 86400e3;
+    const b = []; for (const k of raw) { const t = +k[0]; if (t + H > refTs) break; b.push([t, +k[1], +k[2], +k[3], +k[4], +k[5] || 0]); }
+    if (b.length < 30) return null;
+    const day0 = Math.floor(refTs / DAY) * DAY;
+    const sess = k => b.filter(q => q[0] >= day0 - k * DAY && q[0] < day0 - (k - 1) * DAY);
+    const s1 = sess(1), s2 = sess(2); if (s1.length < 20 || s2.length < 20) return null;
+    const P1 = _mpProfile(s1, 30), P2 = _mpProfile(s2, 30); if (!P1 || !P2) return null;
+    const rng = P1.hi - P1.lo, cl = s1[s1.length - 1][4], clPos = (cl - P1.lo) / rng;
+    const tday = rng >= 2.5 * atr && P1.pocShare <= 0.08 && (clPos >= 0.8 || clPos <= 0.2) ? (clPos >= 0.8 ? 'up' : 'down') : null;
+    const hs = s1.map(q => q[2]).sort((x, y) => y - x), ls = s1.map(q => q[3]).sort((x, y) => x - y);
+    const gH = hs[0] - hs[1], gL = ls[1] - ls[0];
+    const extHi = gH <= 0.15 * atr ? 'poor' : gH >= 0.5 * atr ? 'tail' : 'norm';
+    const extLo = gL <= 0.15 * atr ? 'poor' : gL >= 0.5 * atr ? 'tail' : 'norm';
+    const naked = [];
+    for (let k = 1; k <= 3; k++) { const sb = k === 1 ? s1 : k === 2 ? s2 : sess(3); if (sb.length < 20) continue; const P = k === 1 ? P1 : k === 2 ? P2 : _mpProfile(sb, 30); if (!P) continue;
+      const sEnd = day0 - (k - 1) * DAY; if (!b.some(q => q[0] >= sEnd && q[3] <= P.poc && q[2] >= P.poc)) naked.push(+P.poc.toPrecision(8)); }
+    const C = _mpProfile(b.slice(-72), 40);
+    let node = null, hvns = [], lvns = [];
+    if (C) { const mx = Math.max(...C.v);
+      if (lvl > 0) { const j = Math.floor((lvl - C.lo) / C.sz); node = j < 0 || j >= C.v.length ? 0 : +(C.v[j] / mx).toFixed(3); }
+      for (let j = 0; j < C.v.length; j++) { const r = C.v[j] / mx, p = +(C.lo + (j + 0.5) * C.sz).toPrecision(8); if (r > 0.7) hvns.push(p); else if (r < 0.25) lvns.push(p); } }
+    const pr = x => +x.toPrecision(8);
+    return { refTs, atr: pr(atr),
+      p1: { poc: pr(P1.poc), vah: pr(P1.vah), val: pr(P1.val), hi: pr(P1.hi), lo: pr(P1.lo), pocPos: +P1.pocPos.toFixed(3), shape: P1.pocPos >= 0.6 ? 'P' : P1.pocPos <= 0.4 ? 'b' : 'D', dbl: P1.dbl, extHi, extLo, tday },
+      p2: { poc: pr(P2.poc) }, migAtr: +((P1.poc - P2.poc) / atr).toFixed(3), naked, node, hvns: hvns.slice(0, 8), lvns: lvns.slice(0, 12),
+      comp: C ? { poc: pr(C.poc), vah: pr(C.vah), val: pr(C.val) } : null };
+  } catch (_e) { return null; }
+}
+/* 方向相對特徵（與 bt18 的 feats() 同定義）：lvl＝突破位，isLong＝方向 */
+function marketProfileRel(mp, isLong, lvl) {
+  if (!mp || !mp.p1) return null;
+  const d = isLong ? 1 : -1, A = mp.atr, R = Math.max(A, 0.01 * (lvl || mp.p1.poc));
+  const shapeAl = mp.p1.shape === 'D' ? 'D' : ((mp.p1.shape === 'P') === isLong ? 'with' : 'against');
+  const mig = Math.abs(mp.migAtr) < 0.5 ? 'flat' : ((mp.migAtr > 0) === isLong ? 'with' : 'against');
+  const tday = !mp.p1.tday ? 'none' : ((mp.p1.tday === 'up') === isLong ? 'with' : 'against');
+  let vaPos = null; if (lvl > 0) vaPos = d * (lvl - (isLong ? mp.p1.vah : mp.p1.val)) > 0 ? 'out' : (d * (lvl - mp.p1.poc) > 0 ? 'in_with' : 'in_against');
+  const node = mp.node == null ? null : mp.node < 0.25 ? 'lvn' : mp.node > 0.7 ? 'hvn' : 'mid';
+  const ext = isLong ? mp.p1.extHi : mp.p1.extLo, back = (isLong ? mp.p1.extLo : mp.p1.extHi) === 'tail' ? 'tail' : 'none';
+  let nakedAheadR = null; if (lvl > 0) for (const p of mp.naked || []) { const x = d * (p - lvl) / R; if (x > 0 && (nakedAheadR == null || x < nakedAheadR)) nakedAheadR = +x.toFixed(2); }
+  return { shape: mp.p1.shape, shapeAl, mig, migAtr: mp.migAtr, tday, dbl: !!mp.p1.dbl, vaPos, node, ext, back, nakedAheadR };
+}
 function analyzeVolumeAI(raw) {
   if (!raw || raw.length < 20) return null;
   const { opens, closes, highs, lows, volumes } = parseKlines(raw);

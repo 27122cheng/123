@@ -926,7 +926,7 @@ async function fetchAllFromBinance(timeframe) {
              三個 30 天段都為正，回撤只有 15m 突破的 1/6）。只用已收盤棒：最近 4 根已收盤棒中，
              最新一根「收盤穿過其前 20 根高/低點且實體同向」者；lvl＝被突破的高/低點，atr＝1H ATR(14)。 */
           ...(() => { try {
-            if (!h1Raw || h1Raw.length < 40) return { h1Brk: null, h1Atr: null, h1Rt: null };
+            if (!h1Raw || h1Raw.length < 40) return { h1Brk: null, h1Atr: null, h1Rt: null, mprof: null };
             const _k = parseKlines(h1Raw.slice(0, -1));   // 去掉形成中的最後一根
             const n = _k.closes.length; const h1Atr = calcATR(_k.highs, _k.lows, _k.closes, 14);
             let h1Brk = null;
@@ -960,8 +960,11 @@ async function fetchAllFromBinance(timeframe) {
                 t: h1Raw[j][0], age: n - 1 - j, expiresAt: h1Raw[j][0] + 13 * 3600e3 };
               break;   // 只看最新一次突破；它已被回踩過就不往前找舊的
             }
-            return { h1Brk, h1Atr, h1Rt };
-          } catch(_e) { return { h1Brk: null, h1Atr: null, h1Rt: null }; } })(),
+            // 市場輪廓（2026-12-25，bt18）：以突破棒收盤為基準時間，與回測同口徑；另算一份「現在」的給詳情頁／建議用
+            if (h1Rt) { try { h1Rt.mp = computeMarketProfile(h1Raw, h1Atr, h1Rt.t + 3600e3, h1Rt.lvl); } catch(_e) {} }
+            let mprof = null; try { const _lastClosed = +h1Raw[h1Raw.length - 1][0]; mprof = computeMarketProfile(h1Raw, h1Atr, _lastClosed, _k.closes[n - 1]); } catch(_e) {}
+            return { h1Brk, h1Atr, h1Rt, mprof };
+          } catch(_e) { return { h1Brk: null, h1Atr: null, h1Rt: null, mprof: null }; } })(),
           h4Struct:       h4Sig?.struct     || null,   // 4H 擺動結構（HH/HL、BOS、CHoCH）
           dayStruct:      daySig?.struct    || null,   // 日線擺動結構
         };
@@ -1043,6 +1046,7 @@ function enrichData(raw) {
       h4Adx:           item.h4Adx             ?? null,
       h1Brk:           item.h1Brk             ?? null,
       h1Rt:            item.h1Rt              ?? null,
+      mprof:           item.mprof             ?? null,
       h1Atr:           item.h1Atr             ?? null,
       bb:              item.bb                ?? null,
       nakedK:          item.nakedK            ?? null,

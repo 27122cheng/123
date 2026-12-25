@@ -9549,6 +9549,36 @@ function _newsFreshnessLine(items) {
   } catch(_e) { return ''; }
 }
 
+/* ── 市場輪廓卡（2026-12-25）：只讀掃描時已算好的 coin.mprof／coin.h1Rt.mp，渲染路徑不做分析 ──
+   每一項都附回測（bt18）結論：只有「POC 持平」穩定變差並實際縮倉；其他是觀察用，不改變建單。 */
+function buildMarketProfileHtml(coin) {
+  const mp = coin && coin.mprof; if (!mp || !mp.p1) return '';
+  const p1 = mp.p1, fp = v => fmtPrice(v);
+  const price = parseFloat(coin.price) || 0;
+  const shapeZh = { P: 'P 形（POC 在上方：空頭回補／買方主導）', b: 'b 形（POC 在下方：多頭了結／賣方主導）', D: 'D 形（POC 居中：平衡、雙向交易）' }[p1.shape];
+  const mig = Math.abs(mp.migAtr) < 0.5 ? { t: `POC 持平（${mp.migAtr >= 0 ? '+' : ''}${mp.migAtr.toFixed(2)} ATR）：價值沒遷移＝平衡市`, c: '#f59e0b' }
+    : mp.migAtr > 0 ? { t: `POC 上移 ${mp.migAtr.toFixed(2)} ATR：價值往上遷移（多方接受更高價）`, c: 'var(--bull)' } : { t: `POC 下移 ${Math.abs(mp.migAtr).toFixed(2)} ATR：價值往下遷移（空方接受更低價）`, c: 'var(--bear)' };
+  const pos = price > p1.vah ? `現價在前日價值區上方（${fp(p1.vah)} 之上）＝價格被接受在更高處` : price < p1.val ? `現價在前日價值區下方（${fp(p1.val)} 之下）` : `現價在前日價值區內（${fp(p1.val)}～${fp(p1.vah)}）＝回到公平價`;
+  const extZh = e => e === 'poor' ? '平頂（沒走完，日後易被再測）' : e === 'tail' ? '有尾部（被強烈拒絕）' : '普通';
+  const node = mp.node == null ? '' : mp.node < 0.25 ? '現價在 72h 低成交量節點（LVN）：價格容易快速穿越' : mp.node > 0.7 ? '現價在 72h 高成交量節點（HVN）：價格容易黏著、震盪' : '';
+  const naked = (mp.naked || []).map(p => `${fp(p)}（${p > price ? '上方' : '下方'} ${(Math.abs(p - price) / price * 100).toFixed(1)}%）`);
+  const rt = coin.h1Rt && coin.h1Rt.mp ? marketProfileRel(coin.h1Rt.mp, coin.h1Rt.dir === 'bull', +coin.h1Rt.lvl) : null;
+  const row = (k, v, c) => `<div style="display:flex;gap:8px;margin:2px 0"><span style="color:var(--text3);min-width:78px">${k}</span><span style="${c ? 'color:' + c : ''}">${v}</span></div>`;
+  return `<div class="vp-sub" style="margin-top:10px">
+    <div class="vp-sub-title">🧭 市場輪廓（前一個 UTC 日，1H）</div>
+    <div style="font-size:0.76rem;line-height:1.55">
+      ${row('分佈形態', shapeZh + (p1.dbl ? '；雙重分佈（兩個價值區，中間 LVN 是快速通道）' : ''))}
+      ${row('POC 遷移', mig.t, mig.c)}
+      ${row('價值區', `POC ${fp(p1.poc)}｜VA ${fp(p1.val)}～${fp(p1.vah)}；${pos}`)}
+      ${p1.tday ? row('趨勢日', `前日是${p1.tday === 'up' ? '上漲' : '下跌'}趨勢日（區間大、收在極端、分佈拉長）`) : ''}
+      ${row('前日高／低', `高 ${fp(p1.hi)} ${extZh(p1.extHi)}｜低 ${fp(p1.lo)} ${extZh(p1.extLo)}`)}
+      ${node ? row('所在節點', node) : ''}
+      ${naked.length ? row('裸 POC', naked.join('、') + '（之後沒被碰過，常成為磁吸目標）') : ''}
+      ${rt ? row('突破回踩單', mpLine(rt).replace('📊 市場輪廓：', '').replace(/\n$/, ''), rt.mig === 'flat' ? '#f59e0b' : null) : ''}
+      <div style="color:var(--text3);font-size:0.7rem;margin-top:4px">回測（bt18，180 天 20 幣、線上一般單 282 筆）：只有「POC 持平」在各時段都穩定變差（−0.02R vs 其餘 +0.25R），建單時倉位 ×${MP_FLAT_MULT}；形態、LVN、裸 POC、平頂、尾部、趨勢日在不同時段方向不一致，只供判讀，實驗室持續用實盤樣本驗證。</div>
+    </div></div>`;
+}
+
 /* ── 籌碼分佈 / 巨鯨 / 成交量AI 面板 ────────────────────────── */
 function buildVPPanel(coin, mtfData, whale) {
   const vp1h  = mtfData['1h']?.vp;
@@ -9727,7 +9757,8 @@ function buildVPPanel(coin, mtfData, whale) {
     if (parts.length) narrative = `<div class="vp-narr-summary">🤖 ${parts.join('；')}。</div>`;
   }
 
-  return `<div class="vp-panel">${narrative}${vpHtml}${whaleHtml}${volAIHtml}</div>`;
+  let mpHtml = ''; try { mpHtml = buildMarketProfileHtml(coin); } catch(_e) {}
+  return `<div class="vp-panel">${narrative}${vpHtml}${mpHtml}${whaleHtml}${volAIHtml}</div>`;
 }
 
 /* ── 宏觀因素的「當下多空看法」與其判斷依據 ────────────────────
@@ -14876,6 +14907,11 @@ const H1RT_FLY_R = 1.0;
      被擋的 20～25：86 筆 −0.079R（前半 −0.19／後半 −0.01）
    22／25／28 一路變好（28：+0.245R 淨 59R），取中間的 25，不取最邊的最佳值。 */
 const MAIN_H4_ADX_MIN = 25;
+/* 市場輪廓 POC 持平（2026-12-25，backtest/bt18.mjs）：前一日 POC 相對前兩日移動 <0.5×1H ATR＝價值沒有遷移（平衡市），
+   此時的 1H 突破回踩 42 筆 −0.02R vs 其餘 +0.25R；前後半段、三等分時段、門檻 0.3～1.0 ATR 全部一致變差
+   → 縮倉 ×0.5（不擋：做空那側仍是正期望 +0.18R）。其餘輪廓特徵（形態、LVN、裸 POC、平頂、尾部、趨勢日）
+   回測不穩定，只做分析顯示＋實驗室特徵，等實盤樣本證實再由實驗室自動套用管線處理。 */
+const MP_FLAT_MULT = 0.5;
 const MAIN_EXIT_PLANS = {
   high:     { tp1R: 1.0, tp2R: 4.0, tp1Frac: 0.5, tp1LockR: 0.3, trailGiveR: 0.5, pMin: 0.65, label: '高勝率' },
   balanced: { tp1R: 1.0, tp2R: 4.0, tp1Frac: 0.5, tp1LockR: 0.3, trailGiveR: 0.5, pMin: null, label: '平衡' },
@@ -15012,7 +15048,7 @@ function _coinForMain(coin) {
     for (const k of ['wickSupports', 'wickResistances']) if (Array.isArray(coin[k]))
       c[k] = coin[k].map(z => (z && typeof z === 'object') ? { ...z, level: sc(z.level) } : sc(z));
     // 1H 突破／回踩的價位與 ATR 也要換算（2026-12-14 前漏了：Pionex 模式下 1H 突破的進場價是 OKX 價位）
-    for (const k of ['h1Brk', 'h1Rt']) if (coin[k] && typeof coin[k] === 'object') c[k] = { ...coin[k], lvl: sc(coin[k].lvl), atr: sc(coin[k].atr) };
+    for (const k of ['h1Brk', 'h1Rt']) if (coin[k] && typeof coin[k] === 'object') c[k] = { ...coin[k], lvl: sc(coin[k].lvl), atr: sc(coin[k].atr), _lvlRaw: coin[k].lvl };   // _lvlRaw：市場輪廓（mp）仍在 OKX 價位空間，比較要用原始突破位
     if (c.h1Atr != null) c.h1Atr = sc(c.h1Atr);
     return c;
   } catch(_e) { return coin; }
@@ -15304,7 +15340,7 @@ const ROT_REGIME_LABEL = {
 /* ── 版本更新偵測 ────────────────────────────────────────────────
    長開分頁跑的是載入時的舊代碼，部署新版後不重新整理不會生效。
    每 30 分鐘抓一次 index.html 比對 app.js 版本參數，發現新版提示重新整理（每版只提示一次）。 */
-const APP_VERSION = '20260823z';  // 需與 index.html 的 app.js?v= 參數同步
+const APP_VERSION = '20260824a';  // 需與 index.html 的 app.js?v= 參數同步
 let _verNotified = '';
 /* 版本檢查升級為「自動更新」（2026-08）：偵測到新版先提示；頁面一轉入背景
    （切分頁/回主畫面）就自動重載套用——不打斷正在看盤的人，但保證下次
@@ -15872,6 +15908,7 @@ function buildTelegramText(coin, direction, setup, macroCache, siteUrl, opts) {
     + (() => { try { return _esc(checklistLine(entryChecklist(coin, isLong, setup))); } catch(_e) { return ''; } })()
     + (() => { try { return _esc(flowLine(flowSnapshot(coin, isLong), isLong)); } catch(_e) { return ''; } })()
     + (() => { try { return _esc(fundLine(fundFor(coin.symbol))); } catch(_e) { return ''; } })()
+    + (() => { try { return _esc(mpLine(setup.mp)); } catch(_e) { return ''; } })()
     + _evLine;
   return `${_hdr}\n` +
     `<b>${_dirLabel}</b>：<b>${coin.symbol}</b>　⏰ ${_ts}\n` +
@@ -16678,6 +16715,7 @@ async function recordSignalsFromScan(data) {
        1,150 筆仍 −0.02R、最大回撤 95R；唯一為正的「1H RSI 過熱」切片前半 +0.33R、後半 +0.03R，不穩。
        43% 的回踩訊號根本不回踩直接飛走。一般單只做突破（15m 停損單、1H 突破）。 */
     if (setup.h1RtSkip && _no(setup.h1RtSkip)) continue;   // 1H 突破回踩已飛走（bt15）：給真正的原因，不要落到「回踩限價單已停用」
+    if (setup.mp && setup.mp.mig === 'flat') _soft(`市場輪廓：POC 持平（前日 POC 只移動 ${Math.abs(setup.mp.migAtr).toFixed(2)} ATR，價值未遷移＝平衡市，突破易失敗；bt18 −0.02R vs +0.25R）`, MP_FLAT_MULT);
     if (!MAIN_PULLBACK_ENTRIES && setup.entryMode !== 'stop' && setup.entryTag !== 'h1retest' && _no('回踩限價單已停用（回測：閘門後期望 −0.02R）')) continue;   // 1H 突破回踩例外（bt9 誠實成交 +0.08R）
     // 高勝率模式分層（2026-10-10）：只做預測勝率 ≥65% 或 1H RSI 順向過熱的突破單
     { const _tier = mainTierPass(coin, isLong, setup.btProb); if (!_tier.ok && _no(_tier.why)) continue; }
@@ -17530,6 +17568,7 @@ async function recordSignalsFromScan(data) {
       evStats: signalEvidence(setup.entryTag) || null,   // 建單當下的同型態歷史證據（樣本不足為 null）
       dirSource: _dp.src,   // 方向由誰決定：score（指標評分）／conviction（近中性時證據融合反轉）
       softGates: _softGates.map(g => g.reason), softMult: +_softMult.toFixed(3),   // 軟門：縮倉而非擋單（研究所量它擋掉的是賺還是賠）
+      mp: setup.mp || null,   // 市場輪廓快照（實驗室特徵、Telegram、紀錄頁）
       tp1Tag: setup.tp1Tag || null, tp2Tag: setup.tp2Tag || null,
       // 結構階梯：加倉位與加倉後止損都釘在結構上，持倉監控直接用這兩個值
       addLevel: setup.addLevel ?? null,
@@ -24213,6 +24252,7 @@ const LEARN_KEEP_FIELDS = [
   'dirSource',                               // 方向由誰決定（score/conviction）——方向融合的驗證樣本
   'lossCapArmed',                            // 已證明的單虧損上限是否收緊（出場學習用）
   'softGates', 'softMult',                   // 軟門（學習型條件改倉位係數）——驗證它們擋的是賺錢單還是賠錢單
+  'mp',                                      // 市場輪廓快照（2026-12-25，bt18）——實驗室驗證形態／POC 遷移／LVN／尾部
 ];
 const _learnSlim = _slimBy(LEARN_KEEP_FIELDS);
 function loadLearnArchive() { return _loadArchive(LEARN_ARCHIVE_KEY); }
@@ -26531,6 +26571,8 @@ async function checkAndSendAlerts(data) {
           sqGradeLabel: notifSetup.sqGradeLabel || null,
           rr1: notifSetup.rr1, rr2: notifSetup.rr2,  // SQ 監控 computeFullRisk 需要頂層 rr1
           riskKeys: notifSetup.riskKeys || [],  // 建單時成立的風險條件（供扣分條件有效性審查）
+          mp: notifSetup.mp || null,   // 市場輪廓（與掃描路徑同一快照）；POC 持平時軟門 ×0.5（與掃描同標準）
+          ...((notifSetup.mp && notifSetup.mp.mig === 'flat') ? { softMult: MP_FLAT_MULT, softGates: ['市場輪廓：POC 持平（價值未遷移，bt18）'] } : {}),
           confGate: _alertGates.minConf, sqGate: _alertGates.minSq,  // 建單門檻，SQ 監控覆核用同一標準
           gateRelaxed: _alertGates.relaxed || undefined,  // 配額寬鬆模式建單標記
           telegramSent: false,
@@ -28140,6 +28182,7 @@ function computeSimpleSetup(coin, isLong) {
     entryValidUntil: (typeof _entryValidUntil !== 'undefined' && _entryValidUntil) ? _entryValidUntil : null,   // 1H 突破回踩：掛單有效期限（突破棒收盤後 12 小時）
     flyPx: (typeof _entryFlyPx !== 'undefined' && _entryFlyPx) ? _entryFlyPx : null,   // 1H 突破回踩：飛越取消價（突破位外 1R，與止盈一脫鉤）
     h1RtSkip: (typeof _h1RtSkip !== 'undefined' && _h1RtSkip && _entryTag !== 'h1retest') ? _h1RtSkip : null,
+    mp: (() => { try { return (_entryTag === 'h1retest' && coin.h1Rt && coin.h1Rt.mp) ? marketProfileRel(coin.h1Rt.mp, isLong, +(coin.h1Rt._lvlRaw ?? coin.h1Rt.lvl)) : null; } catch(_e) { return null; } })(),   // 市場輪廓（突破棒收盤當下，bt18 同口徑）
     tp1FracPlan:  _stopPlan ? _stopPlan.tp1Frac  : null,   // 突破單：止盈一減倉 50%（回踩單 null＝沿用出場實驗室參數）
     tp1LockRPlan: _stopPlan ? _stopPlan.tp1LockR : null,   // 突破單：止盈一後鎖 +0.3R
     trailGiveRPlan: _stopPlan ? _stopPlan.trailGiveR : null,   // 突破單：止盈一後移動停利回吐 0.5R
@@ -29539,7 +29582,7 @@ const SCALP_KEEP_FIELDS = new Set([
   // 風控（量化部分——風控評分與扣分條件的學習都靠它）
   'riskScore', 'riskKeys', 'conf',
   // 止損建議／機器人學習止損與量化重放
-  'atrAtEntry', 'levelGapAtr', 'slDistAtr', 'slMult', 'slMultSrc', 'slAnchor', 'slOuter', 'slHasOuter', 'flow', 'fund',
+  'atrAtEntry', 'levelGapAtr', 'slDistAtr', 'slMult', 'slMultSrc', 'slAnchor', 'slOuter', 'slHasOuter', 'flow', 'fund', 'mp',
   'maeAtr', 'mfeAtr', 'feeR', 'slDistPct', 'tp1RUsed', 'tp2RUsed', 'fillDelaySec', 'slipR',
   'geom', 'rrAtFill', 'rr1AtFill', 'riskAtFillR', 'voidWhy', 'botMode', 'softMult', 'ictBonus',
   // 分群用（時段／波動／量能／多週期）
@@ -35656,7 +35699,34 @@ function buildForecastHtml() {
       快速單直接把劣勢條件當攔截、一般單當軟門（×0.7）。
    ④ expSampleSufficiency：每個學習／實驗機制目前的樣本數、需要的樣本數、近 14 天累積速度與預估達標天數。 */
 const EXP_CFG = { minN: 30, edgePP: 5, edgeR: 0.05, cacheMs: 10 * 60e3, softMult: 0.7 };
-const EXP_DIM_LABEL = { tech: '技術', pattern: '盤形', chips: '籌碼', flow: '訂單流', fund: '基本面', macro: '宏觀／基本面', session: '時段', model: '模型／執行', risk: '風控條件' };
+const EXP_DIM_LABEL = { tech: '技術', pattern: '盤形', chips: '籌碼', flow: '訂單流', fund: '基本面', macro: '宏觀／基本面', session: '時段', model: '模型／執行', risk: '風控條件', mp: '市場輪廓' };
+/* 市場輪廓特徵（2026-12-25）：只有 1H 突破回踩單有快照；命名與 bt18 一致，讓實盤樣本可以直接對照回測 */
+const _MP_ZH = {
+  shapeAl: { with: '前日順向形(多P/空b)', against: '前日逆向形(多b/空P)', D: '前日 D 形' },
+  mig: { with: 'POC 順向遷移', against: 'POC 逆向遷移', flat: 'POC 持平' },
+  node: { lvn: '突破位在 LVN', hvn: '突破位在 HVN', mid: '突破位一般量' },
+  ext: { poor: '前日順向極值平頂', tail: '前日順向極值有尾部', norm: '前日順向極值普通' },
+  back: { tail: '前日逆向極值有尾部', none: '前日逆向極值無尾部' },
+  tday: { with: '前日順向趨勢日', against: '前日逆向趨勢日', none: '前日非趨勢日' },
+  vaPos: { out: '突破位在前日價值區外', in_with: '價值區內 POC 順向側', in_against: '價值區內逆向側' } };
+function _expMpFeats(t, add) {
+  const m = t && t.mp; if (!m) return;
+  for (const k of Object.keys(_MP_ZH)) if (m[k] != null && _MP_ZH[k][m[k]]) add('mp', k + ':' + m[k], _MP_ZH[k][m[k]]);
+  if (m.dbl) add('mp', 'dbl:y', '前日雙重分佈');
+  if (m.nakedAheadR != null) add('mp', 'naked:' + (m.nakedAheadR <= 1.5 ? 'near' : 'far'), m.nakedAheadR <= 1.5 ? '前方 1.5R 內有裸 POC' : '前方 1.5R 外有裸 POC');
+}
+/* 一行文字（Telegram／紀錄頁）：方向相對的輪廓摘要；POC 持平附縮倉提醒 */
+function mpLine(m) {
+  if (!m) return '';
+  const parts = [];
+  if (m.shape) parts.push(`前日 ${m.shape} 形${m.shapeAl === 'with' ? '（順向）' : m.shapeAl === 'against' ? '（逆向）' : ''}`);
+  if (m.mig) parts.push(m.mig === 'flat' ? '⚠️ POC 持平' : `POC ${m.mig === 'with' ? '順向' : '逆向'}遷移 ${Math.abs(m.migAtr).toFixed(1)}ATR`);
+  if (m.node) parts.push(_MP_ZH.node[m.node]);
+  if (m.nakedAheadR != null) parts.push(`前方 ${m.nakedAheadR}R 有裸 POC`);
+  if (m.tday && m.tday !== 'none') parts.push(_MP_ZH.tday[m.tday]);
+  if (m.ext === 'tail') parts.push('前日順向尾部');
+  return `📊 市場輪廓：${parts.join('｜')}${m.mig === 'flat' ? '（價值未遷移，倉位減半）' : ''}\n`;
+}
 function _expAligned(dir, sig) {   // 'long'/'short' vs 'bull'/'bear'/'neutral' → 'aligned'|'against'|'neutral'
   const s = String(sig || '');
   if (s.indexOf('bull') >= 0) return dir === 'long' ? 'aligned' : 'against';
@@ -35698,6 +35768,7 @@ function expFeatures(t, kind) {
       for (const tag of (t.entryTags || [])) add(_expTagDim(tag), 'tag:' + tag, tag);
       for (const k of (t.riskKeys || [])) add('risk', 'rk:' + k, (typeof RISK_KEY_LABELS !== 'undefined' && RISK_KEY_LABELS[k]) || k);
       _expFlowFeats(t, add); _expFundFeats(t, add);
+      _expMpFeats(t, add);
       if (t.convEv && Array.isArray(t.convEv.a)) for (const k of t.convEv.a) add('model', 'opp:' + k, '反對證據 ' + ((typeof CONV_EV_LABELS !== 'undefined' && CONV_EV_LABELS[k]) || k));
     } else if (kind === 'scalp') {
       if (t.mode) add('model', 'mode:' + t.mode, (typeof SCALP_MODE_LABEL !== 'undefined' && SCALP_MODE_LABEL[t.mode]) || t.mode);
